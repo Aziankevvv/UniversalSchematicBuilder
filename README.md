@@ -29,6 +29,24 @@ The active Eclipse Luna build and its checkpoints are never rewritten. Do not ru
 You need build permissions and enough free space and fuel. Use the actual Minecraft XYZ coordinates, not estimates.
 [GPS setup guide](https://tweaked.cc/guide/gps_setup.html). GPS is not a chunk loader.
 
+## Optional: automatic four-computer GPS setup
+
+Before setting up the builder, place four dedicated computers with Ender Modems in the same dimension. Default layout (relative to GPS 1): GPS 2 at X+12, GPS 3 at Z+12, GPS 4 at Y+60. Use actual block coordinates and keep all four chunks loaded. The offsets can be changed, including negative values.
+
+On GPS 1 (not the construction host):
+
+```text
+wget run https://raw.githubusercontent.com/Aziankevvv/UniversalSchematicBuilder/main/gps_setup.lua master
+```
+
+Enter the first computer's XYZ once, accept or edit the three offsets, verify the displayed coordinates, and type YES. Keep the master setup open and note its ComputerCraft ID. On each of the other three GPS computers enter:
+
+```text
+wget run https://raw.githubusercontent.com/Aziankevvv/UniversalSchematicBuilder/main/gps_setup.lua
+```
+
+Choose JOIN (2), enter the GPS 1 computer ID, then its role (2, 3 or 4). Verify the automatically calculated position against the actual computer block and type YES. The setup cannot independently determine physical placement before a GPS network is running. It creates a GPS startup script and backs up any old startup. The master begins GPS hosting after all three registrations; if pairing was interrupted, complete setup or reboot the configured hosts. Test `gps locate` on a separate Turtle at a known position before construction. Never use another dimension's coordinates. Rednet pairing is not encrypted; verify the shown coordinates.
+
 ## 1. Choose your installation
 
 ### A. New installation — any player
