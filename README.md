@@ -48,17 +48,16 @@ This launches the guided setup. Click **START SETUP** or press S. Enter:
 
 #### Register many workers quickly
 
-In the New Setup worker ID field:
+Enter worker IDs in the New Setup worker ID field:
 
-| Input | Result |
+| Input | Meaning |
 | --- | --- |
-| `1-64` | All 64 consecutive IDs from 1 through 64 |
-| `range 1 64` | The same inclusive range |
-| `2001-2064` | 64 consecutive IDs starting at 2001 |
-| `1-10 15 20-23` | 15 selected worker IDs, including gaps |
-| `1 64` | Exactly two workers: ID 1 and ID 64 |
+| `1 2 3` | 3 Turtles, with IDs 1, 2 and 3. Each ID is entered separately. |
+| `1-3` | The same 3 Turtles: every ID from 1 to 3, inclusive. |
+| `1-64` | 64 Turtles: every ID from 1 to 64, inclusive. |
+| `1 64` | Only 2 Turtles: ID 1 and ID 64. |
 
-Use a range only if every ID in it actually belongs to a building Turtle. Duplicate IDs, descending ranges, invalid IDs and more than 64 workers are rejected. The host still checks for conflicts with the host and preview IDs. Verify the printed ID/park assignments before confirming setup.
+**Spaces separate individual IDs. A hyphen includes every ID between the first and last number.** Only use a range if all IDs in it belong to building Turtles. Verify the printed IDs and assigned parks before confirming setup.
 
 #### Example computer IDs for a different installation
 
