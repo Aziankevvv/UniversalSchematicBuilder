@@ -66,6 +66,8 @@ This launches the guided setup. Click **START SETUP** or press S. Enter:
 
 **Quick Crystal Chest row setup:** At the loading chests prompt, enter a consecutive peripheral suffix range such as `100-115` instead of a count. Then enter the first and last CHEST block XYZ. The host checks all 16 connected `minecraft:ironchest_crystal_*` names, interpolates the adjacent positions in either direction, and shows the mapping for confirmation. The physical ID order must match the direction you enter. Mixed or nonconsecutive rows still use individual entries. Use the actual chest block Y, not the Turtle standing above it.
 
+**Automatic parking for an already placed fleet:** enter the first corner XYZ, then type `AUTO` at the parking columns prompt and enter the opposite corner XYZ. The filled rectangle must contain exactly the number of registered IDs at the same Y, with no gaps. Workers can stand in any ID order. Their actual GPS position is matched to an unused reserved slot during their first registration; they do not move themselves to a guessed location. Do not place parks directly above loading chests. Keep the vertical flight columns clear. If a new setup was saved but no workers registered or project confirmed, `usb_host parkauto` lets you correct the two corners without deleting state.
+
 #### Register many workers quickly
 
 Enter worker IDs in the New Setup worker ID field:
@@ -136,6 +138,14 @@ wget run https://raw.githubusercontent.com/Aziankevvv/UniversalSchematicBuilder/
 ```
 
 If setup already exists, use the existing USB programs; do not re-import. The old Eclipse programs and checkpoints remain on disk. A separate `usb_*` checkpoint namespace is used.
+
+**Optional legacy cleanup on dedicated construction Turtles:** stop the old Eclipse program, then run:
+
+```text
+wget run https://raw.githubusercontent.com/Aziankevvv/UniversalSchematicBuilder/main/cleanup_legacy.lua
+```
+
+This deletes only specifically named obsolete Eclipse program files and backs up the old startup before switching. It preserves all saved state, USB programs and unrelated files. Do not run it if you still need the old Eclipse code immediately; it can be reinstalled separately. Continue with the worker installer below.
 
 ### 2. Register each Turtle once
 

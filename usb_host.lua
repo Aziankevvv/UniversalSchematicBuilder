@@ -52,12 +52,12 @@ local function validateConfig(s)
   assert(id>=0 and id~=os.getComputerID()and id~=s.preview and not used[id],"Duplicate or invalid worker ID")
   used[id]=true;local p=assert(s.parks[id],"Missing park")
   assert(p.y>=1 and p.y<253,"Invalid park height")
-  local k=p.x..":"..p.z;assert(not positions[k],"Park columns overlap");positions[k]=true
+  local k=("%d:%d"):format(p.x,p.z);assert(not positions[k],"Park columns overlap");positions[k]=true
  end
  assert(#s.docks>=1 and #s.docks<=16,"Enter 1-16 docks")
  for _,d in ipairs(s.docks)do
   assert(not names[d.name],"Duplicate dock");names[d.name]=true
-  local k=d.pos.x..":"..d.pos.z;assert(not positions[k],"Dock and park columns overlap");positions[k]=true
+  local k=("%d:%d"):format(d.pos.x,d.pos.z);assert(not positions[k],"Dock and park columns overlap");positions[k]=true
   assert(d.pos.y>=1 and d.pos.y<=252,"Invalid dock height")
   C.list(d.name);assert(peripheral.call(d.name,"size")>=32,"Dock needs >=32 slots")
   assert(not d.name:find("condenser",1,true),"Condenser cannot be a loading dock")
@@ -66,6 +66,15 @@ local function validateConfig(s)
 end
 local function parsedXYZ(v)
  local a=words(assert(v,"Missing coordinates"));assert(#a==3,"Enter X Y Z");return C.xyz(a[1],a[2],a[3])
+end
+local function packedParks(ids,a,b)
+ assert(a.y==b.y,"Parking corners must be at the same height")
+ local x0,x1=math.min(a.x,b.x),math.max(a.x,b.x)
+ local z0,z1=math.min(a.z,b.z),math.max(a.z,b.z)
+ assert((x1-x0+1)*(z1-z0+1)==#ids,"Parking rectangle must have exactly "..#ids.." adjacent slots")
+ local parks,i={},1
+ for z=z0,z1 do for x=x0,x1 do parks[ids[i]]=C.xyz(x,a.y,z);i=i+1 end end
+ return parks
 end
 local function setup(mode)
  assert(not S,"Already configured. Preserve existing USB checkpoints.")
@@ -105,9 +114,17 @@ local function setup(mode)
   print("List all worker computer IDs. Use 'id' on each Turtle.")
   local ids=workerIDs(ask("Worker IDs or ranges (e.g. 1-64 or 1 2 3):"))
   local anchor=parsedXYZ(ask("First park X Y Z:"))
-  local columns=assert(C.integer(ask("Parking columns",tostring(math.min(8,#ids)))),"Invalid column count")
-  assert(columns>=1 and columns<=64,"Invalid column count")
-  for i,v in ipairs(ids)do local id=assert(C.integer(v),"Invalid worker ID");n.ids[i]=id;n.parks[id]=C.xyz(anchor.x+2*((i-1)%columns),anchor.y,anchor.z+2*math.floor((i-1)/columns))end
+  local layout=assert(ask("Parking columns or AUTO for a packed rectangle",tostring(math.min(8,#ids))))
+  n.ids=ids
+  if layout:upper()=="AUTO"then
+   local last=parsedXYZ(ask("Opposite park corner X Y Z:"))
+   n.parks=packedParks(ids,anchor,last);n.autoPark=true
+   print("Park slots reserved. Unregistered worker IDs will be matched by actual GPS coordinates.")
+  else
+   local columns=assert(C.integer(layout),"Invalid column count")
+   assert(columns>=1 and columns<=64,"Invalid column count")
+   for i,id in ipairs(ids)do n.parks[id]=C.xyz(anchor.x+2*((i-1)%columns),anchor.y,anchor.z+2*math.floor((i-1)/columns))end
+  end
   local dockInput=assert(ask("Loading chests: number (1-16) or crystal ID range (e.g. 100-115)","1"))
   local first,last=dockInput:match("^(%d+)%-(%d+)$")
   if first then
@@ -150,6 +167,7 @@ local function setup(mode)
    end
   end
   validateConfig(n)
+  if n.autoPark then print("Provisional ID order; real parking coordinates are assigned when workers register.")end
   for _,id in ipairs(n.ids)do print(id.." => "..C.pos(n.parks[id]))end
   assert(yes("Save this setup?"),"Cancelled")
  end
@@ -163,6 +181,7 @@ local function help()
  print("usb_host import NAME RAW_GITHUB_URL")
  print("usb_host projects | select NAME | place X Y Z ROT [mirror]")
  print("usb_host plan | confirm | run | positions | status")
+ print("usb_host parkauto (before worker registration)")
  print("usb_host store PERIPHERAL | condenser PERIPHERAL ITEM@META")
  print("usb_host preview ID | chatowner NAME | updateworkers | autoalign on|off")
 end
@@ -170,6 +189,15 @@ if cmd=="help"then help();return end
 assert(S,"Run usb_host setup first")
 local function idle()
  assert(not S.active and not next(S.jobs)and not S.flight and not next(S.leases),"Pause; all active jobs must finish and workers park")
+end
+if cmd=="parkauto"then
+ idle();assert(not next(S.ready)and not S.confirmed,"Cannot remap a registered or confirmed fleet")
+ local a=parsedXYZ(ask("First corner X Y Z:"));local b=parsedXYZ(ask("Opposite corner X Y Z:"))
+ local proposed=packedParks(S.ids,a,b)
+ local copy={};for k,v in pairs(S)do copy[k]=v end;copy.parks=proposed
+ validateConfig(copy)
+ assert(yes("Save auto-assigned parking rectangle?"),"Cancelled")
+ S.parks=proposed;S.autoPark=true;save();save();print("Updated parks. Worker registrations use GPS.");return
 end
 local function name(v)assert(type(v)=="string"and #v<=48 and v:match("^[%w_-]+$"),"Use a short project name");return v end
 local function path(v)return "usb_project_"..name(v)..".usb"end
@@ -400,8 +428,14 @@ local function handle(id,m)
  seen[id]=os.clock()
  if m.pos then S.reports[id]={pos=m.pos,status=m.status or m.kind,fuel=m.fuel,cursor=m.cursor}end
  if m.kind=="register"then
-  assert(C.eq(m.pos,S.parks[id]),"Go to assigned park "..C.pos(S.parks[id]))
   assert(not S.jobs[id],"Worker has saved active job; preserve its state")
+  if S.autoPark and not S.ready[id] and not S.active and not C.eq(m.pos,S.parks[id])then
+   local other
+   for _,candidate in ipairs(S.ids)do if C.eq(m.pos,S.parks[candidate])then other=candidate;break end end
+   assert(other and not S.ready[other]and not S.jobs[other],"Park position outside reserved rectangle or already registered")
+   S.parks[id],S.parks[other]=S.parks[other],S.parks[id]
+  end
+  assert(C.eq(m.pos,S.parks[id]),"Go to assigned park "..C.pos(S.parks[id]))
   S.ready[id]=true;save();reply(id,m,{status="OK",park=S.parks[id]});return
  end
  assert(S.ready[id],"Worker not registered")
