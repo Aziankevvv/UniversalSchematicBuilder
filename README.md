@@ -58,7 +58,7 @@ usb_host condenser projecte:condenser_123 minecraft:quartz_block@0
 
 The MK1 rule only takes matching target material from slots 2–91; MK2 only uses the output section (43–84). For an unfamiliar condenser layout, use an ordinary intermediate chest instead.
 
-### B. Filipp's existing Eclipse Luna fleet
+### B. Existing Eclipse Luna fleet (preconfigured profile)
 
 The profile already contains **Host 6945, Pocket 6953, 64 workers, 16 loading docks** and chat owner `Aziankevvv`:
 
@@ -104,7 +104,7 @@ Existing Eclipse worker, after its old program is stopped:
 wget run https://raw.githubusercontent.com/Aziankevvv/UniversalSchematicBuilder/main/usb_install.lua worker 6945 SWITCH
 ```
 
-Replace 6945 with your own host ID outside Filipp's installation. The installer stores the original startup as a backup when SWITCH is selected, installs the USB worker, checks GPS and registers the worker, then reboots into the new startup. The old program and checkpoint files remain. This is necessary once because the previous Eclipse updater only understands its own program. Once USB registration is complete, use the **central updater** for all future USB worker updates.
+Replace 6945 with your own host ID when using a different installation. The installer stores the original startup as a backup when SWITCH is selected, installs the USB worker, checks GPS and registers the worker, then reboots into the new startup. The old program and checkpoint files remain. This is necessary once because the previous Eclipse updater only understands its own program. Once USB registration is complete, use the **central updater** for all future USB worker updates.
 
 Verify all workers are online. The host command `usb_host positions` lists the actual IDs and parks. A Turtle at the wrong park refuses registration.
 
@@ -155,7 +155,7 @@ usb_host chatowner YourMinecraftName
 usb_host run
 ```
 
-Filipp's profile defaults to Aziankevvv. Commands are accepted only from the registered username in Computronics' `chat_message` event. Use normal chat (not a slash-command):
+The preconfigured profile defaults to Aziankevvv. Commands are accepted only from the registered username in Computronics' `chat_message` event. Use normal chat (not a slash-command):
 ```text
 !build place 2150 160 6200 90
 !build place 2150 160 6200 180 mirror
