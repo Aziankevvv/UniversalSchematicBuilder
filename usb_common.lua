@@ -105,16 +105,18 @@ function C.parse(data)
  local function line()
   local e=assert(data:find("\n",at,true),"Truncated plan header");assert(e-at<512,"Invalid header");local t=data:sub(at,e-1);at=e+1;return t
  end
- assert(line()=="USB1","Not a Universal Schematic Builder plan")
+ local version=line();assert(version=="USB1"or version=="USB2","Not a Universal Schematic Builder plan")
  local w,h,l,n,total=line():match("^(%d+) (%d+) (%d+) (%d+) (%d+)$")
  w,h,l,n,total=tonumber(w),tonumber(h),tonumber(l),tonumber(n),tonumber(total)
  assert(w and w>=1 and w<=4096 and h>=1 and h<=252 and l>=1 and l<=4096 and w*h*l<=32000000 and n>=1 and n<=65535 and total>=1 and total<=w*h*l,"Bad plan dimensions")
- local p={w=w,h=h,l=l,palette={},runs={},total=total,hash=C.hash(data),counts={}}
+ local p={w=w,h=h,l=l,palette={},runs={},total=total,hash=C.hash(data),counts={},version=version}
  for i=1,n do
-  local a,b,c,d,e=line():match("^([%w_:./-]+) (%d+) ([%w_:./-]+) (%d+) (%d+)$")
-  b,d,e=tonumber(b),tonumber(d),tonumber(e)
-  assert(a and b<=32767 and d<=15 and e>=1 and e<=64,"Bad palette")
-  p.palette[i]={item=a,meta=b,block=c,blockmeta=d,stack=e,key=a.."@"..b}
+  local row=line();local a,b,c,d,e,q,mode
+  if version=="USB2"then a,b,c,d,e,q,mode=row:match("^([%w_:./-]+) (%d+) ([%w_:./-]+) (%d+) (%d+) (%d+) ([%w_]+)$")
+  else a,b,c,d,e=row:match("^([%w_:./-]+) (%d+) ([%w_:./-]+) (%d+) (%d+)$");q,mode=1,"block"end
+  b,d,e,q=tonumber(b),tonumber(d),tonumber(e),tonumber(q)
+  assert(a and b<=32767 and d<=15 and e>=1 and e<=64 and ((mode=="block"and q==1)or(mode=="double"and q==2 and (c=="minecraft:double_stone_slab"or c=="minecraft:double_wooden_slab"))or(mode=="leaf"and q==1 and (c=="minecraft:leaves"or c=="minecraft:leaves2"))or(mode=="gravity"and q==1 and (c=="minecraft:sand"or c=="minecraft:gravel"))),"Bad palette")
+  p.palette[i]={item=a,meta=b,block=c,blockmeta=d,stack=e,key=a.."@"..b,qty=q,mode=mode}
  end
  assert((#data-at+1)%8==0,"Truncated block runs")
  local count,last,yz=0,-1,-1
@@ -126,7 +128,7 @@ function C.parse(data)
   assert(row>yz or(row==yz and x>last),"Overlapping/unsorted runs")
   yz=row;last=x+len-1
   p.runs[#p.runs+1]={x=x,y=y,z=z,n=len,k=k};count=count+len
-  local key=p.palette[k].key;p.counts[key]=(p.counts[key]or 0)+len
+  local key=p.palette[k].key;p.counts[key]=(p.counts[key]or 0)+len*p.palette[k].qty
   if #p.runs%2048==0 then sleep(0)end
  end
  assert(count==total,"Block count mismatch")
@@ -183,13 +185,28 @@ function C.plan(p,place)
    if windows[#windows]~=window then windows[#windows+1]=window end
   end
   for z=s.cz*16,s.cz*16+15 do
-   for _,b in ipairs(s.cols[z]or {})do
-    need[b.k]=(need[b.k]or 0)+1
-    if C.stacks(need,p.palette)>15 or #cur>=960 then
-     need[b.k]=need[b.k]-1;if need[b.k]==0 then need[b.k]=nil end
-     flush();need[b.k]=1
+   local col=s.cols[z]or {}
+   if place.repair and #col>0 then
+    -- A repair task owns the entire column, including every planned roof
+    -- block it might need to open and restore. Leave room for salvage.
+    local colneed={}
+    for _,b in ipairs(col)do colneed[b.k]=(colneed[b.k]or 0)+(p.palette[b.k].qty or 1) end
+    assert(C.stacks(colneed,p.palette)<=10,"Repair column needs more than 10 material stacks")
+    local combined={};for k,n in pairs(need)do combined[k]=n end
+    for k,n in pairs(colneed)do combined[k]=(combined[k]or 0)+n end
+    if C.stacks(combined,p.palette)>10 or #cur+#col>960 then flush();combined=colneed end
+    need=combined
+    for _,b in ipairs(col)do cur[#cur+1]={x=s.x,y=b.y,z=z,k=b.k}end
+   else
+    for _,b in ipairs(col)do
+     local q=(p.palette[b.k].qty or 1)
+     need[b.k]=(need[b.k]or 0)+q
+     if C.stacks(need,p.palette)>15 or #cur>=960 then
+      need[b.k]=need[b.k]-q;if need[b.k]==0 then need[b.k]=nil end
+      flush();need[b.k]=q
+     end
+     cur[#cur+1]={x=s.x,y=b.y,z=z,k=b.k}
     end
-    cur[#cur+1]={x=s.x,y=b.y,z=z,k=b.k}
    end
   end
   flush()

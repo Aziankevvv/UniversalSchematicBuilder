@@ -8,7 +8,7 @@ local function save()C.save(base,S)end
 local req=0
 local function rpc(kind,extra,host)
  req=req+1;local token=tostring(my)..":"..tostring(os.epoch and os.epoch("utc")or os.clock())..":"..req
- local m={kind=kind,req=token,pos=P,status=S and S.status or "SETUP",task=S and S.job and S.job.task,fuel=turtle.getFuelLevel(),limit=turtle.getFuelLimit(),cursor=S and S.cursor or 0}
+ local m={kind=kind,req=token,pos=P,capRepair=1,capPlan=2,status=S and S.status or "SETUP",task=S and S.job and S.job.task,fuel=turtle.getFuelLevel(),limit=turtle.getFuelLimit(),cursor=S and S.cursor or 0}
  for k,v in pairs(extra or {})do m[k]=v end
  rednet.send(host or S.host,m,C.proto)
  local untilAt=os.clock()+4
@@ -173,18 +173,87 @@ local function refuel(j)
  local level=turtle.getFuelLevel()
  local spent=math.max(0,j.fuelBefore-(j.fuelAtDock or j.fuelBefore));assert(level=="unlimited"or level>=j.budget-spent,"Insufficient remaining fuel")
 end
-local function verifyBlock(p)
- local ok,b=turtle.inspectDown();if not ok then return false end
- assert(b.name==p.block and tonumber(b.metadata or b.damage or 0)==p.blockmeta,"Unexpected block below: "..tostring(b.name).." (never dig)")
- return true
+-- Only plain, explicitly understood blocks may be dug in repair mode.
+local safeBreak={}
+for _,name in ipairs({"stone","dirt","grass","cobblestone","mossy_cobblestone","sand","gravel","sandstone","red_sandstone","stonebrick","brick_block","planks","wool","glass","stained_glass","stained_glass_pane","stained_hardened_clay","hardened_clay","quartz_block","concrete","glowstone","sea_lantern","snow","clay","coal_ore","iron_ore","gold_ore","diamond_ore","lapis_ore","emerald_ore","nether_brick","end_stone","stone_slab","double_stone_slab","wooden_slab","double_wooden_slab","nether_brick_fence","spruce_fence","birch_fence","jungle_fence","dark_oak_fence","acacia_fence","oak_fence","fence","log","log2","leaves","leaves2"})do safeBreak["minecraft:"..name]=true end
+local function observed()
+ local ok,b=turtle.inspectDown();if ok then return b end
 end
-local function put(b,p)
- if verifyBlock(p)then return end
- local slot
- for i=1,16 do if C.key(turtle.getItemDetail(i))==p.key then slot=i;break end end
- assert(slot,"Missing loaded block "..p.key)
- control();turtle.select(slot);local ok,e=turtle.placeDown()
- if not ok then assert(verifyBlock(p),"Placement blocked: "..tostring(e))else assert(verifyBlock(p),"Placed block state mismatch")end
+local function same(b,p)
+ if not b or b.name~=p.block then return false end
+ local m=tonumber(b.metadata or b.damage or 0)
+ if p.mode=="leaf"then return m%4==p.meta and math.floor(m/4)%2==1 end
+ return m==p.blockmeta
+end
+local function half(b,p)
+ return b and p.mode=="double" and b.name==p.item and (tonumber(b.metadata or b.damage or 0)%8)==p.meta
+end
+local function water(b)
+ return b and (b.name=="minecraft:water"or b.name=="minecraft:flowing_water")
+end
+local function finishOpening(index)
+ if S.openings and S.openings[tostring(index)]then
+  S.openings[tostring(index)]=nil;save()
+ end
+end
+local function digPlanned(b,index)
+ assert(S.job and S.job.repair,"Repair mode disabled")
+ assert(safeBreak[b.name] and not water(b),"Protected or unknown block; no automatic removal: "..tostring(b.name))
+ local space=false
+ for i=1,16 do if turtle.getItemCount(i)==0 then space=true;break end end
+ assert(space,"Salvage inventory full; do not abandon the open column")
+ S.openings=S.openings or {}
+ S.openings[tostring(index)]=true;save()
+ control();local ok,why=turtle.digDown()
+ assert(ok or not observed(),"Cannot dig planned obstruction: "..tostring(why))
+ local after=observed();assert(not after or water(after),"Dig did not clear planned cell")
+end
+local function selectBlock(p)
+ for i=1,16 do if C.key(turtle.getItemDetail(i))==p.key then turtle.select(i);return end end
+ error("Missing loaded block "..p.key)
+end
+local function put(b,p,index)
+ local was=observed()
+ if same(was,p)then finishOpening(index);return end
+ if was and not half(was,p) and not water(was)then
+  assert(S.job.repair,"Unexpected block below: "..tostring(was.name).." (repair disabled)")
+  digPlanned(was,index);was=observed()
+ end
+ if p.mode=="gravity"and not observed()then
+  -- Probe the support from the empty target, then return above it before placing.
+  local origin=P.y;motion(turtle.down,"gravity support probe");P.y=P.y-1;gpscheck()
+  local support=observed()
+  motion(turtle.up,"gravity support probe return");P.y=P.y+1;gpscheck()
+  assert(P.y==origin and support and not water(support)and support.name~="minecraft:lava"and support.name~="minecraft:flowing_lava","Gravity block has no verified support")
+ end
+ local tries=p.mode=="double"and 2 or 1
+ for _=1,tries do
+  control();selectBlock(p);local ok,e=turtle.placeDown()
+  if p.mode=="gravity"then sleep(.25)end
+  local now=observed()
+  if same(now,p)then finishOpening(index);return end
+  assert(p.mode=="double"and half(now,p),"Placement state mismatch: "..tostring(e or(now and now.name)))
+ end
+ error("Double slab did not reach expected final block state")
+end
+local function verticalForBuild(target)
+ if not S.job.repair then vertical(target);return end
+ -- Only descend through as-yet-unfinished planned cells in this exact
+ -- column. All removed cells are already included in the reserved manifest.
+ while P.y>target do
+  local yy=P.y-1
+  local actual=observed()
+  if actual and not water(actual)then
+   local index
+   for i=S.cursor+1,#S.job.points do local b=S.job.points[i]
+    if b.x==P.x and b.z==P.z and b.y==yy then index=i;break end
+   end
+   assert(index,"Unplanned obstruction in descent path; no block removed")
+   digPlanned(actual,index)
+  end
+  motion(turtle.down,"repair descent");P.y=P.y-1;gpscheck()
+ end
+ vertical(target)
 end
 local function dump()
  for i=1,16 do turtle.select(i);while turtle.getItemCount(i)>0 do control();local before=turtle.getItemCount(i);turtle.dropDown()
@@ -250,10 +319,11 @@ local function runJob()
      assert(P.x==b.x and P.z==b.z and P.y==j.cruise-1,"Local GPS mismatch")
     else travel(C.xyz(b.x,j.cruise-1,b.z))end
    end
-   set("BUILDING");vertical(b.y+1);gpscheck()
+   set("BUILDING");verticalForBuild(b.y+1);gpscheck()
    assert(P.x==b.x and P.z==b.z and P.y==b.y+1,"Placement GPS mismatch")
-   put(b,p);S.cursor=S.cursor+1;save()
+   put(b,p,S.cursor+1);S.cursor=S.cursor+1;save()
   end
+  assert(not next(S.openings or {}),"A planned opening is not restored; leaving task is unsafe")
   S.phase="RETURN_REQUEST";save()
  end
  if S.phase=="RETURN_REQUEST"then

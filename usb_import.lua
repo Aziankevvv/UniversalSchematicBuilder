@@ -179,7 +179,8 @@ local function nbt(s)
  assert(byte()==10,"Not an NBT compound");str();return parse(10,0)
 end
 local function word(x)return string.char(math.floor(x/256),x%256)end
-function I.convert(data)
+function I.convert(data,opts)
+ opts=opts or {}
  local n=nbt(gzip(data))
  assert(n.Materials=="Alpha","Use Minecraft 1.12.2 Alpha .schematic, not modern .schem/.litematic")
  local w,h,l=n.Width,n.Height,n.Length
@@ -192,6 +193,7 @@ function I.convert(data)
  for id,name in pairs(n.BlockIDs or {})do if tonumber(id)and type(name)=="string"then map[tonumber(id)]=name end end
  local tile={};for _,v in ipairs(n.TileEntities or {})do tile[tostring(v.x)..":"..tostring(v.y)..":"..tostring(v.z)]=true end
  local unresolved,unsupported,palette,lookup,runs,cache={},0,{}, {},{},{}
+ local water,advanced=0,false
  local custom={}
  if fs and fs.exists("usb_mapping.txt")then
   local f=fs.open("usb_mapping.txt","r")
@@ -202,13 +204,23 @@ function I.convert(data)
  end
  local function identify(id,meta)
   local k=id*16+meta;if cache[k]~=nil then return cache[k]end
-  local name=map[id]or(vanilla[id]and vanilla[id][1])
+  local special={[8]="flowing_water",[9]="water",[12]="sand",[13]="gravel",[18]="leaves",[162]="leaves2",[97]="monster_egg",[43]="double_stone_slab",[44]="stone_slab",[125]="double_wooden_slab",[126]="wooden_slab",[113]="nether_brick_fence",[160]="stained_glass_pane",[188]="spruce_fence",[189]="birch_fence",[190]="jungle_fence",[191]="dark_oak_fence",[192]="acacia_fence"}
+  local name=map[id]or(vanilla[id]and vanilla[id][1])or(special[id]and "minecraft:"..special[id])
   local result
   if id==0 or name=="minecraft:air"then result=0
+  elseif opts.waterless and (name=="minecraft:water"or name=="minecraft:flowing_water")then result=-2
   else
    local v=name and byname[name]
    local a=v and v[meta]and {name,meta,name,meta,64}or custom[(name or tostring(id)).."@"..meta]
+   if not a and name and name:match("^minecraft:")then
+    if name=="minecraft:double_stone_slab"and meta<8 then a={"minecraft:stone_slab",meta,name,meta,64,2,"double"}
+    elseif name=="minecraft:double_wooden_slab"and meta<6 then a={"minecraft:wooden_slab",meta,name,meta,64,2,"double"}
+    elseif (name=="minecraft:stone_slab"and meta<8)or(name=="minecraft:wooden_slab"and meta<6)or name=="minecraft:stained_glass_pane"or(name:match("_fence$")and meta==0)or(name=="minecraft:monster_egg"and meta<=5)then a={name,meta,name,meta,64}
+    elseif name=="minecraft:leaves"or name=="minecraft:leaves2"then a={name,meta%4,name,meta%4+4,64,1,"leaf"}
+    elseif (name=="minecraft:sand"and meta<2)or(name=="minecraft:gravel"and meta==0)then a={name,meta,name,meta,64,1,"gravity"}end
+   end
    if a then
+    if #a>5 then advanced=true end
     local key=table.concat(a," ");result=lookup[key]
     if not result then palette[#palette+1]=a;result=#palette;lookup[key]=result end
    else result=-1 end
@@ -230,7 +242,8 @@ function I.convert(data)
     elseif n.Add then id=id+(n.Add:byte(i)%16)*256 end
     local p=identify(id,meta)
     if next(tile)and tile[x..":"..y..":"..z]then p=-1 end
-    if p<0 then local key=(map[id]or(vanilla[id]and vanilla[id][1])or "numeric:"..id).."@"..meta
+    if p==-2 then water=water+1;p=0
+    elseif p<0 then local key=(map[id]or(vanilla[id]and vanilla[id][1])or "numeric:"..id).."@"..meta
      unresolved[key]=(unresolved[key]or 0)+1;unsupported=unsupported+1;p=0
     elseif p>0 then total=total+1 end
     if p>0 and p==last and len<255 then len=len+1 else emit();start=x;last=p;len=p>0 and 1 or 0 end
@@ -239,18 +252,23 @@ function I.convert(data)
   end
  end
  local entities=#(n.Entities or {})
- if unsupported>0 or entities>0 then
-  local lines={"Unsupported blocks: "..unsupported.." | entities: "..entities,"No project written. Unsupported objects must be resolved first."}
+ if unsupported>0 or(entities>0 and not opts.waterless)then
+  local lines={"Unsupported blocks: "..unsupported.." | entities: "..entities,opts.structural and "STRUCTURAL-ONLY: explicitly excluded unsupported blocks; finish separately."or"No project written. Unsupported objects must be resolved first."}
   for k,q in pairs(unresolved)do lines[#lines+1]=k.." x "..q end
   if fs then local f=fs.open("usb_import_report.txt","w");if f then f.write(table.concat(lines,"\n"));f.close()end end
-  error(lines[1]..". See usb_import_report.txt; no silent substitutions.")
+  if not opts.structural then error(lines[1]..". See usb_import_report.txt; no silent substitutions.")end
  end
  assert(total>0 and #palette<=65535,"No supported blocks / palette too large")
- local header={"USB1",("%d %d %d %d %d"):format(w,h,l,#palette,total)}
- for _,a in ipairs(palette)do header[#header+1]=table.concat(a," ")end
+ local header={advanced and "USB2"or"USB1",("%d %d %d %d %d"):format(w,h,l,#palette,total)}
+ for _,a in ipairs(palette)do
+  if advanced and #a==5 then a[6]=1;a[7]="block"end
+  header[#header+1]=table.concat(a," ")
+ end
  local out=table.concat(header,"\n").."\n"..table.concat(runs)
  assert(#out<=650000,"Plan exceeds 650 KB; split into smaller projects")
- return out,("Converted %d blocks (%dx%dx%d)."):format(total,w,h,l)
+ return out,("Converted %d blocks (%dx%dx%d); ignored %d water blocks and %d non-block entities. %d unsupported blocks explicitly excluded."):format(total,w,h,l,water,opts.waterless and entities or 0,opts.structural and unsupported or 0)
 end
 I.gzip=gzip
+I.nbt=nbt
+I.vanilla=vanilla
 return I

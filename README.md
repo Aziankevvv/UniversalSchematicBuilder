@@ -195,7 +195,7 @@ usb_host place 2150 160 6200 90
 usb_host plan
 ```
 
-Replace the example coordinates with an empty area away from your depot and existing structure. The host rejects a footprint containing a depot or park column and requires clear air above the highest block (cruise up to Y255). **It cannot scan the entire building site for obstructions**, and it never automatically clears or digs existing blocks.
+Replace the example coordinates with an empty area away from your depot and existing structure. The host rejects a footprint containing a depot or park column and requires clear air above the highest block (cruise up to Y255). **It cannot scan the entire building site for obstructions**, and it never automatically clears or digs existing blocks by default; optional planned-column repair requires explicit confirmation.
 
 ### Optional: glasses projection
 
@@ -248,7 +248,7 @@ Type YES when confirming. Press S only after verifying the preview, sufficient r
 | N | Next worker page |
 | Q | Pause and exit host dashboard |
 
-Each worker checkpoints its task, cursor, fuel/loading phase, travel reservation and heading probe. Host checkpoints contain task ownership, dock and flight leases, completed batches and placement. If power fails just after a block was placed, the worker verifies that exact block before moving on. Existing correct blocks are accepted if accessible; an unexpected block or uncertain GPS stops that worker rather than digging. On restart use the same files, keep chunks loaded, and restart or resume if needed. Never delete `usb_host_state.*` or `usb_worker_state.*` or change the project bytes mid-build.
+Each worker checkpoints its task, cursor, fuel/loading phase, travel reservation and heading probe. Host checkpoints contain task ownership, dock and flight leases, completed batches and placement. If power fails just after a block was placed, the worker verifies that exact block before moving on. Existing correct blocks are accepted if accessible; an unexpected block or uncertain GPS stops that worker by default; optional repair mode is separately confirmed and restricted. On restart use the same files, keep chunks loaded, and restart or resume if needed. Never delete `usb_host_state.*` or `usb_worker_state.*` or change the project bytes mid-build.
 
 The next work region pauses by default so you can load the correct chunks. If you have reliable server-side chunk loading, `usb_host autoalign on` enables automatic progression; optional `off` restores manual confirmation. Loaded/rendered client chunks alone are not proof that the server ticks every Turtle.
 
@@ -261,6 +261,11 @@ usb_host run
 ```
 
 The updater checks file bytes and Lua syntax, updates registered parked workers, and reports INSTALLED / ALREADY / ERROR / OFFLINE. The default USB startup recovers an interrupted two-file update. Already configured workers do not need another setup. A turned-off Turtle cannot be woken by an Ender Modem alone.
+
+## Optional material preparation and repair
+
+- [Dedicated material host (1-4 Crafty Turtles)](MATERIAL-PREP.md): calculate Schematic material requirements, use condenser stock first, craft shortages into shared resource inventories, not into pickup docks.
+- [Repair, waterless import and explicit structural mode](REPAIR.md): optional planned-column digging and durable restoration, water exclusion, extended double-slab cost, and precise limits for unsupported blocks. Default building remains non-destructive.
 
 ## Compatibility and limitations
 

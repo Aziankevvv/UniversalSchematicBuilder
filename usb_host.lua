@@ -178,7 +178,8 @@ if cmd=="setup"then setup(A[2]or chooseSetup());return end
 if cmd=="profile"then local p=C.profile();print("Host "..p.host.." Pocket "..p.pocket);print(table.concat(p.ids," "));return end
 local function help()
  print("usb_host setup [new|eclipse] | profile")
- print("usb_host import NAME RAW_GITHUB_URL")
+ print("usb_host import NAME RAW_GITHUB_URL [waterless|structure]")
+ print("usb_host repair on|off (before confirm)")
  print("usb_host projects | select NAME | place X Y Z ROT [mirror]")
  print("usb_host plan | confirm | run | positions | status")
  print("usb_host parkauto (before worker registration)")
@@ -206,8 +207,12 @@ if cmd=="import"then
  assert(url:match("^https://raw%.githubusercontent%.com/[^/]+/[^/]+/"),"Use a raw.githubusercontent.com file link")
  assert(not fs.exists(path(nm)),"Project exists; choose a different name")
  local data=C.fetch(url)
- if data:sub(1,5)~="USB1\n"then
-  local I=dofile("usb_import.lua");local report;data,report=I.convert(data)
+ if data:sub(1,5)~="USB1\n"and data:sub(1,5)~="USB2\n"then
+  local I=dofile("usb_import.lua");local report
+  local mode=A[4]and A[4]:lower()
+  assert(not mode or mode=="waterless"or mode=="structure","Use waterless, or structure for an explicitly incomplete build")
+  if mode=="structure"then assert(yes("STRUCTURAL-ONLY: omit unsupported blocks as well as water and entities?"),"Cancelled")end
+  data,report=I.convert(data,{waterless=mode~=nil,structural=mode=="structure"})
   print(report)
  end
  local p=C.parse(data)
@@ -267,9 +272,20 @@ local function checkPlacement(p)
  assert(p.y>=1 and cruise<=255,"Insufficient flight clearance below world height 256")
  return cruise,w,h,l
 end
+if cmd=="repair"then
+ idle();assert(not S.confirmed,"Change repair mode only before confirm")
+ local mode=A[2];if not mode then print("Repair mode: "..(S.repairMode and "ON"or "OFF"));return end
+ assert(mode=="on"or mode=="off","Use repair on|off")
+ if mode=="on"then assert(yes("Allow digging only verified ordinary blocks in planned build columns and repairing openings?"),"Cancelled")end
+ local on=mode=="on";if S.place then
+  local q={};for k,v in pairs(S.place)do q[k]=v end;q.repair=on
+  if P then C.plan(P,q)end;S.place=q
+ end
+ S.repairMode=on;save();print("Repair mode: "..(on and "ON"or "OFF"));return
+end
 if cmd=="place"then
  idle();assert(P,"Select project first");assert(not S.confirmed,"Cannot move a confirmed project")
- local p=C.xyz(A[2],A[3],A[4]);p.rot=assert(C.integer(A[5]or 0));p.mirror=A[6]=="mirror";assert(p.rot==0 or p.rot==90 or p.rot==180 or p.rot==270)
+ local p=C.xyz(A[2],A[3],A[4]);p.rot=assert(C.integer(A[5]or 0));p.mirror=A[6]=="mirror";p.repair=S.repairMode or false;assert(p.rot==0 or p.rot==90 or p.rot==180 or p.rot==270)
  checkPlacement(p);S.place=p;save();print("Placement set. Run plan or use preview before confirm.");return
 end
 -- Explicit source rules: do not touch condenser template slot or fuel/EMC input.
@@ -377,6 +393,8 @@ local function advanceWindow()
 end
 local function allocate(id,m)
  if not S.active or not tasks or S.drain then return nil end
+ assert(not S.place.repair or m.capRepair==1,"Update worker for repair mode")
+ assert(P.version~="USB2"or m.capPlan==2,"Update worker for extended block plan")
  advanceWindow();if S.finished or not S.active then return nil end
  local win=windows[S.window];local busy={};for _,j in pairs(S.jobs)do busy[tasks[j.task].strip]=true end
  local d=freeDock();if not d then return nil end
@@ -398,7 +416,7 @@ end
 local function jobReply(j)
  local task=tasks[j.task]
  local palette={};for k in pairs(task.need)do palette[k]=P.palette[k]end
- return {status="JOB",task=task.id,points=task.points,palette=palette,slots=j.slots,amounts=j.amounts,dock=j.dock,dockPos=S.docks[j.dock].pos,park=nil,cruise=cruise,budget=j.budget,phase=j.phase}
+ return {status="JOB",task=task.id,points=task.points,palette=palette,slots=j.slots,amounts=j.amounts,dock=j.dock,dockPos=S.docks[j.dock].pos,park=nil,cruise=cruise,budget=j.budget,phase=j.phase,repair=S.place.repair or false}
 end
 local function allowedFlight(id,j,p)
  if not p or not C.integer(p.x)or not C.integer(p.y)or not C.integer(p.z)then return false end
@@ -426,7 +444,7 @@ local function handle(id,m)
  if id==S.preview and m.kind=="view"then reply(id,m,view(m));return end
  if not worker(id)then return end
  seen[id]=os.clock()
- if m.pos then S.reports[id]={pos=m.pos,status=m.status or m.kind,fuel=m.fuel,cursor=m.cursor}end
+ if m.pos then S.reports[id]={pos=m.pos,status=m.status or m.kind,fuel=m.fuel,cursor=m.cursor,capRepair=m.capRepair,capPlan=m.capPlan}end
  if m.kind=="register"then
   assert(not S.jobs[id],"Worker has saved active job; preserve its state")
   if S.autoPark and not S.ready[id] and not S.active and not C.eq(m.pos,S.parks[id])then
@@ -533,7 +551,11 @@ end
 local function display()draw(term);if mon then pcall(draw,mon)end end
 local function start()
  if not(S.confirmed and not S.finished and tasks)then print("Select, place, confirm a project first");return end
- for _,id in ipairs(S.ids)do if not S.ready[id]or not seen[id]or os.clock()-seen[id]>15 then print("Wait for worker "..id);return end end
+ for _,id in ipairs(S.ids)do
+  if not S.ready[id]or not seen[id]or os.clock()-seen[id]>15 then print("Wait for worker "..id);return end
+  local r=S.reports[id]or {}
+  if (S.place.repair and r.capRepair~=1)or(P.version=="USB2"and r.capPlan~=2)then print("Update worker "..id.." before starting");return end
+ end
  S.drain=nil;S.active=true;save()
 end
 local function depot()
@@ -546,7 +568,7 @@ local function chatCommand(player,message)
  local ok,e=pcall(function()
   if args[2]=="place"then
    idle();assert(P and not S.confirmed,"Select an unconfirmed project")
-   local p=C.xyz(args[3],args[4],args[5]);p.rot=assert(C.integer(args[6]or 0));p.mirror=args[7]=="mirror"
+   local p=C.xyz(args[3],args[4],args[5]);p.rot=assert(C.integer(args[6]or 0));p.mirror=args[7]=="mirror";p.repair=S.repairMode or false
    assert(p.rot==0 or p.rot==90 or p.rot==180 or p.rot==270,"Invalid rotation")
    cruise=checkPlacement(p);tasks,windows=C.plan(P,p);S.place=p;save();print("Placement set by "..player)
   elseif args[2]=="pause"then S.active=false;save()
