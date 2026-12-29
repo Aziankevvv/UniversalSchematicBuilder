@@ -1,0 +1,6 @@
+status,item,item_meta,block,block_meta,count
+supported,minecraft:quartz_block,0,minecraft:quartz_block,0,107
+supported,minecraft:quartz_block,2,minecraft:quartz_block,2,14
+supported,minecraft:sea_lantern,0,minecraft:sea_lantern,0,5
+supported,minecraft:stained_glass,3,minecraft:stained_glass,3,54
+supported,minecraft:stained_glass,11,minecraft:stained_glass,11,26

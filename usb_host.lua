@@ -1,0 +1,489 @@
+-- Universal Schematic Builder host v0.1
+local C=dofile("usb_common.lua")
+local A={...};local base="usb_host_state"
+local S=C.load(base);local function save()C.save(base,S)end
+local function words(s)local t={};for w in s:gmatch("%S+")do t[#t+1]=w end;return t end
+local function ask(q,default)
+ print(q..(default and (" ["..default.."]")or ""));local s=read();if s==""then return default end;return s
+end
+local function yes(q)return ask(q.." Type YES to confirm:")=="YES"end
+local function fresh()return {ids={},parks={},docks={},sources={},ready={},reports={},jobs={},done={},leases={},active=false,confirmed=false,seq=0}end
+local function chooseSetup()
+ term.clear();term.setCursorPos(1,1);print("UNIVERSAL SCHEMATIC BUILDER");print("Select setup mode:")
+ print("[1] NEW SETUP");print("[2] ECLIPSE LUNA IMPORT")
+ while true do
+  local e,a,x,y=os.pullEvent()
+  if e=="char"and(a=="1"or a=="2")then return a end
+  if e=="mouse_click"and y==3 then return "1"end
+  if e=="mouse_click"and y==4 then return "2"end
+ end
+end
+local function validateConfig(s)
+ local used,positions,names={},{},{}
+ assert(#s.ids>=1 and #s.ids<=64,"Enter 1-64 distinct worker IDs")
+ for _,id in ipairs(s.ids)do
+  assert(id>=0 and id~=os.getComputerID()and id~=s.preview and not used[id],"Duplicate or invalid worker ID")
+  used[id]=true;local p=assert(s.parks[id],"Missing park")
+  assert(p.y>=1 and p.y<253,"Invalid park height")
+  local k=p.x..":"..p.z;assert(not positions[k],"Park columns overlap");positions[k]=true
+ end
+ assert(#s.docks>=1 and #s.docks<=16,"Enter 1-16 docks")
+ for _,d in ipairs(s.docks)do
+  assert(not names[d.name],"Duplicate dock");names[d.name]=true
+  local k=d.pos.x..":"..d.pos.z;assert(not positions[k],"Dock and park columns overlap");positions[k]=true
+  assert(d.pos.y>=1 and d.pos.y<=252,"Invalid dock height")
+  C.list(d.name);assert(peripheral.call(d.name,"size")>=32,"Dock needs >=32 slots")
+  assert(not d.name:find("condenser",1,true),"Condenser cannot be a loading dock")
+  s.sources[d.name]=nil
+ end
+end
+local function parsedXYZ(v)
+ local a=words(assert(v,"Missing coordinates"));assert(#a==3,"Enter X Y Z");return C.xyz(a[1],a[2],a[3])
+end
+local function setup(mode)
+ assert(not S,"Already configured. Preserve existing USB checkpoints.")
+ local n=fresh()
+ if mode=="new"then
+  term.clear();term.setCursorPos(1,1);print("UNIVERSAL SCHEMATIC BUILDER");print("NEW SETUP | Guided installation");print("[ START SETUP ]   [ CANCEL ]")
+  while true do local e,k,x,y=os.pullEvent()
+   if e=="char"and (k:lower()=="s"or k:lower()=="y")or e=="mouse_click"and y==3 and x<=15 then break end
+   if e=="char"and (k:lower()=="q"or k:lower()=="n")or e=="mouse_click"and y==3 and x>15 then print("Cancelled");return end
+  end
+ end
+ if mode=="2"or mode=="eclipse"then
+  local legacy=assert(C.load("luna_group_host_state"),"No Eclipse Luna Group host state on this computer")
+  assert(not legacy.active and not legacy.lease and not next(legacy.dockLeases or {})and not next(legacy.returnLeases or {})and not next(legacy.earlyFlights or {})and not legacy.depotSweep and not legacy.setupLease,"Return and park the Eclipse fleet, finish dock transfers and pause first")
+  local profile=C.profile();assert(os.getComputerID()==profile.host,"Run on Eclipse host 6945, not a Turtle")
+  local wanted={};for _,id in ipairs(profile.ids)do wanted[id]=true end
+  assert(#legacy.ids==64,"Expected 64 actual Eclipse workers")
+  for i,id in ipairs(legacy.ids)do
+   assert(wanted[id],"Unexpected Eclipse worker ID "..id);wanted[id]=nil
+   local p=legacy.parks[i];local report=legacy.reports[id]
+   assert(report and C.eq(report.pos,p),"Worker "..id.." is not confirmed at its park")
+   n.ids[#n.ids+1]=id;n.parks[id]=C.xyz(p.x,p.y,p.z)
+  end
+  for _,d in ipairs(legacy.docks or {})do n.docks[#n.docks+1]={name=d.pickup,pos=C.xyz(d.pos.x,d.pos.y+1,d.pos.z)}end
+  assert(#n.docks==16,"Expected sixteen configured Eclipse docks")
+  for name,r in pairs(legacy.sources or {})do n.sources[name]={size=r.size,condenser=r.condenser or false,target=r.target}end
+  n.preview=profile.pocket;n.chatowner="Aziankevvv"
+  validateConfig(n)
+  print("Imported 64 actual worker IDs, 16 docks, parks, source inventories.")
+  print("Eclipse checkpoint is READ ONLY. Do not run both systems together.")
+  assert(yes("All old programs stopped, fleet parked and inventories empty?"),"Cancelled")
+ else
+  print("NEW SETUP | Host ID "..os.getComputerID())
+  print("List all worker computer IDs. Use 'id' on each Turtle.")
+  local ids=words(ask("Space-separated worker IDs:"))
+  local anchor=parsedXYZ(ask("First park X Y Z:"))
+  local columns=assert(C.integer(ask("Parking columns",tostring(math.min(8,#ids)))),"Invalid column count")
+  assert(columns>=1 and columns<=64,"Invalid column count")
+  for i,v in ipairs(ids)do local id=assert(C.integer(v),"Invalid worker ID");n.ids[i]=id;n.parks[id]=C.xyz(anchor.x+2*((i-1)%columns),anchor.y,anchor.z+2*math.floor((i-1)/columns))end
+  local nd=assert(C.integer(ask("Number of loading chests (1-16)","1")));assert(nd>=1 and nd<=16)
+  print("Use 'peripherals' to match wired names to chests.")
+  for i=1,nd do
+   local name=ask("Dock "..i.." peripheral name:")
+   local p=parsedXYZ(ask("Chest coordinates X Y Z:"));p.y=p.y+1
+   n.docks[i]={name=name,pos=p}
+  end
+  local p=ask("Optional preview/Pocket computer ID, or 'none'","none")
+  if p~="none"then n.preview=assert(C.integer(p));assert(n.preview>=0 and n.preview~=os.getComputerID())end
+  for _,name in ipairs(words(ask("Resource chest peripheral names (space-separated), or NONE","NONE")))do
+   if name~="NONE"then
+    assert(not name:find("condenser",1,true),"Register condensers after setup")
+    C.list(name);n.sources[name]={size=peripheral.call(name,"size")}
+   end
+  end
+  validateConfig(n)
+  for _,id in ipairs(n.ids)do print(id.." => "..C.pos(n.parks[id]))end
+  assert(yes("Save this setup?"),"Cancelled")
+ end
+ S=n;save();save();print("Setup saved. Run usb_host run; register workers with usb_worker setup HOST_ID.")
+end
+local cmd=A[1]or"help"
+if cmd=="setup"then setup(A[2]or chooseSetup());return end
+if cmd=="profile"then local p=C.profile();print("Host "..p.host.." Pocket "..p.pocket);print(table.concat(p.ids," "));return end
+local function help()
+ print("usb_host setup [new|eclipse] | profile")
+ print("usb_host import NAME RAW_GITHUB_URL")
+ print("usb_host projects | select NAME | place X Y Z ROT [mirror]")
+ print("usb_host plan | confirm | run | positions | status")
+ print("usb_host store PERIPHERAL | condenser PERIPHERAL ITEM@META")
+ print("usb_host preview ID | chatowner NAME | updateworkers | autoalign on|off")
+end
+if cmd=="help"then help();return end
+assert(S,"Run usb_host setup first")
+local function idle()
+ assert(not S.active and not next(S.jobs)and not S.flight and not next(S.leases),"Pause; all active jobs must finish and workers park")
+end
+local function name(v)assert(type(v)=="string"and #v<=48 and v:match("^[%w_-]+$"),"Use a short project name");return v end
+local function path(v)return "usb_project_"..name(v)..".usb"end
+if cmd=="import"then
+ idle();local nm=name(A[2]);local url=assert(A[3],"Provide a GitHub Raw URL")
+ assert(url:match("^https://raw%.githubusercontent%.com/[^/]+/[^/]+/"),"Use a raw.githubusercontent.com file link")
+ assert(not fs.exists(path(nm)),"Project exists; choose a different name")
+ local data=C.fetch(url)
+ if data:sub(1,5)~="USB1\n"then
+  local I=dofile("usb_import.lua");local report;data,report=I.convert(data)
+  print(report)
+ end
+ local p=C.parse(data)
+ C.writeBytes(path(nm),data);print("Imported "..nm.." | "..p.total.." blocks");return
+end
+if cmd=="projects"then
+ for _,f in ipairs(fs.list("/"))do local n=f:match("^usb_project_([%w_-]+)%.usb$");if n then print(n)end end;return
+end
+if cmd=="select"then
+ idle();assert(not S.confirmed or S.finished,"Existing confirmed project not finished; keep checkpoints")
+ local nm=name(A[2]);local p=C.parse(C.bytes(path(nm)))
+ S.project=nm;S.hash=p.hash;S.place=nil;S.done={};S.finished=false;S.confirmed=false;S.window=nil;save();print("Selected "..nm.." | "..p.total.." blocks");return
+end
+if cmd=="positions"then for _,id in ipairs(S.ids)do print(id.." => "..C.pos(S.parks[id]))end;return end
+if cmd=="status"then print("Project "..tostring(S.project).." active="..tostring(S.active).." confirmed="..tostring(S.confirmed));for _,id in ipairs(S.ids)do local r=S.reports[id]or {};print(id.." "..tostring(r.status or "NOT REGISTERED").." "..C.pos(r.pos))end;return end
+if cmd=="chatowner"then idle();assert(A[2]and A[2]:match("^[%w_]+$"),"Enter Minecraft username or off");S.chatowner=A[2]~="off"and A[2]or nil;save();return end
+if cmd=="preview"then idle();local id=assert(C.integer(A[2]));assert(not S.parks[id]and id~=os.getComputerID()and id>=0);S.preview=id;save();return end
+if cmd=="store"or cmd=="condenser"then
+ idle();local n=assert(A[2]);for _,d in ipairs(S.docks)do assert(d.name~=n,"Already a dock")end
+ C.list(n);local size=peripheral.call(n,"size")
+ if cmd=="condenser"then
+  assert(size==84 or size==91,"Unsupported condenser layout")
+  assert(size==84 or(A[3]and A[3]:match("^[%w_:./-]+@%d+$")),"MK1 target required")
+  S.sources[n]={size=size,condenser=true,target=A[3]}
+ else assert(not n:find("condenser",1,true),"Use condenser command");S.sources[n]={size=size}end
+ save();return
+end
+if cmd=="autoalign"then assert(A[2]=="on"or A[2]=="off");S.autoAlign=A[2]=="on";save();return end
+-- Run update service while safely idle. Workers request updates only when parked.
+if cmd=="updateworkers"then
+ idle();C.modem()
+ local w=C.fetch(C.URL.."usb_worker.lua");local c=C.fetch(C.URL.."usb_common.lua")
+ assert(load(w,"worker")and load(c,"common")and w:find("Universal Schematic Builder worker",1,true),"Invalid release")
+ local pending={};for _,id in ipairs(S.ids)do pending[id]=true end
+ local start=os.clock()
+ while next(pending)and os.clock()-start<math.max(60,#S.ids*5)do
+  local id,m=rednet.receive(C.proto,1)
+  if pending[id]and type(m)=="table"then
+   if m.kind=="poll"and C.eq(m.pos,S.parks[id])and not m.task then
+    rednet.send(id,{kind="reply",req=m.req,status="UPDATE",workerHash=C.hash(w),commonHash=C.hash(c)},C.proto)
+   elseif m.kind=="updated"then
+    print(id.." "..tostring(m.status));pending[id]=nil
+    rednet.send(id,{kind="reply",req=m.req,status="OK"},C.proto)
+   end
+  end
+ end
+ for id in pairs(pending)do print(id.." OFFLINE / NOT PARKED")end;return
+end
+local P=S.project and C.parse(C.bytes(path(S.project)))or nil
+if P then assert(P.hash==S.hash,"Project bytes changed; refusing to re-plan")end
+local function checkPlacement(p)
+ local w,h,l=C.dim(P,p.rot)
+ local function outside(q)return q.x<p.x or q.x>=p.x+w or q.z<p.z or q.z>=p.z+l end
+ local cruise=p.y+h+2
+ for _,q in pairs(S.parks)do assert(outside(q),"A park lies inside future building footprint");cruise=math.max(cruise,q.y+2)end
+ for _,d in ipairs(S.docks)do assert(outside(d.pos),"A dock lies inside future building footprint");cruise=math.max(cruise,d.pos.y+2)end
+ assert(p.y>=1 and cruise<=255,"Insufficient flight clearance below world height 256")
+ return cruise,w,h,l
+end
+if cmd=="place"then
+ idle();assert(P,"Select project first");assert(not S.confirmed,"Cannot move a confirmed project")
+ local p=C.xyz(A[2],A[3],A[4]);p.rot=assert(C.integer(A[5]or 0));p.mirror=A[6]=="mirror";assert(p.rot==0 or p.rot==90 or p.rot==180 or p.rot==270)
+ checkPlacement(p);S.place=p;save();print("Placement set. Run plan or use preview before confirm.");return
+end
+-- Explicit source rules: do not touch condenser template slot or fuel/EMC input.
+local function sourceSlots(n,rule)
+ local result={};local ok,items=pcall(C.list,n);if not ok then return result end
+ for slot,it in pairs(items)do
+  local key=C.key(it)
+  if key and (not rule.condenser or(rule.size==84 and slot>=43 and slot<=84)or(rule.size==91 and slot>=2 and key==rule.target))
+   and(not rule.dock or slot>16)then result[#result+1]={name=n,slot=slot,key=key,count=it.count}end
+ end
+ table.sort(result,function(a,b)return a.slot<b.slot end);return result
+end
+local function stock()
+ local count={}
+ for n,r in pairs(S.sources)do for _,s in ipairs(sourceSlots(n,r))do count[s.key]=(count[s.key]or 0)+s.count end end
+ for _,d in ipairs(S.docks)do for _,s in ipairs(sourceSlots(d.name,{dock=true}))do count[s.key]=(count[s.key]or 0)+s.count end end
+ return count
+end
+local tasks,windows,cruise
+if S.place then cruise=checkPlacement(S.place);tasks,windows=C.plan(P,S.place)end
+if cmd=="plan"or cmd=="confirm"then
+ assert(tasks,"Select and place a project first")
+ local st=stock();local missing=0;print(P.total.." blocks | "..#tasks.." batches | "..#windows.." work regions")
+ for k,q in pairs(P.counts)do local have=st[k]or 0;print(k.." "..q.." needed / "..have.." available");missing=missing+math.max(0,q-have)end
+ print("Missing now: "..missing.." blocks. Fuel supplied per task.")
+ if cmd=="confirm"then
+  idle();assert(not S.confirmed,"Already confirmed");assert(yes("Confirm this exact placement? Building starts only after S."),"Cancelled")
+  S.confirmed=true;S.window=1;save()
+ end
+ return
+end
+assert(cmd=="run","Unknown command; use help")
+C.modem()
+local seen,replyCache={},{}
+local function reply(id,m,v)v.req=m.req;v.kind="reply";v.active=S.active;rednet.send(id,v,C.proto)end
+local function worker(id)return S.parks[id]~=nil end
+local function freeDock()
+ for i in ipairs(S.docks)do if not S.leases[i]then return i end end
+end
+local function stageList(d)
+ local l=C.list(d.name);local t={};for i,it in pairs(l)do if i<=16 then t[i]=it end end;return t
+end
+local function validateStage(d,slots)
+ local list=stageList(d);for i,it in pairs(list)do local w=slots[i];assert(w and C.key(it)==w.key and it.count<=w.count,"Unexpected staging contents: "..d.name.." slot "..i)end;return list
+end
+local function archive(d)
+ local size=peripheral.call(d.name,"size")
+ for i=1,16 do
+  while true do
+   local l=C.list(d.name);local it=l[i];if not it then break end
+   local k=C.key(it);assert(k,"Unsupported NBT item in dock")
+   local pos;for j=17,size do local q=l[j];if q and C.key(q)==k and q.count<64 then pos=j;break end end
+   if not pos then for j=17,size do if not l[j]then pos=j;break end end end
+   assert(pos,"Dock storage full")
+   local n=peripheral.call(d.name,"pushItems",d.name,i,it.count,pos);assert(type(n)=="number"and n>0,"Cannot archive dock contents")
+   local now=C.list(d.name);assert((now[i]and now[i].count or 0)==it.count-n,"Uncertain archive transfer")
+  end
+ end
+end
+local preferred={}
+local function fill(d,slots)
+ local l=validateStage(d,slots)
+ for i,w in ipairs(slots)do
+  local have=l[i]and l[i].count or 0
+  local sources={};if preferred[w.key]then sources[#sources+1]=preferred[w.key]end
+  sources[#sources+1]=d.name
+  for _,other in ipairs(S.docks)do if other.name~=d.name then sources[#sources+1]=other.name end end
+  for n in pairs(S.sources)do sources[#sources+1]=n end
+  local used={}
+  for _,n in ipairs(sources)do
+   if have>=w.count then break end
+   if not used[n]then
+    used[n]=true;local rule=S.sources[n]or {dock=true}
+    for _,s in ipairs(sourceSlots(n,rule))do
+     if have>=w.count then break end
+     if s.key==w.key then
+      local q=math.min(w.count-have,s.count)
+      local got=peripheral.call(n,"pushItems",d.name,s.slot,q,i)
+      assert(type(got)=="number"and got>=0 and got<=q,"Uncertain inventory transfer")
+      l=validateStage(d,slots);local after=l[i]and l[i].count or 0
+      assert(after==have+got,"Transfer verification failed")
+      have=after;if got>0 then preferred[w.key]=n end
+     end
+    end
+   end
+  end
+  if have<w.count then return false,"Missing "..(w.count-have).." x "..w.key end
+ end
+ return true
+end
+local function doneCount()
+ local n=0;if tasks then for i in pairs(S.done)do n=n+#tasks[i].points end end;return n
+end
+local function advanceWindow()
+ if not tasks or not S.confirmed then return end
+ while S.window and S.window<=#windows do
+  local win=windows[S.window];local pending=false
+  for _,t in ipairs(tasks)do if t.window==win and not S.done[t.id]then pending=true;break end end
+  if pending then return end
+  S.window=S.window+1
+  if S.window<=#windows and not S.autoAlign then S.active=false end
+  save()
+ end
+ if not S.finished then S.finished=true;S.active=false;save()end
+end
+local function allocate(id,m)
+ if not S.active or not tasks or S.drain then return nil end
+ advanceWindow();if S.finished or not S.active then return nil end
+ local win=windows[S.window];local busy={};for _,j in pairs(S.jobs)do busy[tasks[j.task].strip]=true end
+ local d=freeDock();if not d then return nil end
+ local task
+ for _,t in ipairs(tasks)do if t.window==win and not S.done[t.id]and not busy[t.strip]then task=t;break end end
+ if not task then return nil end
+ local budget=C.budget(task,S.parks[id],S.docks[d].pos,cruise)
+ local extra=0;local origin=S.docks[d].pos
+ for _,other in ipairs(S.docks)do local q=other.pos;extra=math.max(extra,2*(math.abs(q.x-origin.x)+math.abs(q.y-origin.y)+math.abs(q.z-origin.z)))end
+ budget=budget+extra
+ local fuel=m.fuel=="unlimited"and budget or tonumber(m.fuel)or 0
+ local fuelMax=m.limit=="unlimited"and math.huge or tonumber(m.limit)or 0
+ assert(fuelMax>=budget,"Not enough fuel capacity for this task")
+ local blocks=math.ceil(math.max(0,budget-fuel)/800)
+ local slots,amounts=C.manifest(task,P,blocks)
+ local j={task=task.id,dock=d,phase="PREP",slots=slots,amounts=amounts,fuelBlocks=blocks,budget=budget}
+ S.jobs[id]=j;S.leases[d]=id;if S.reports[id]then S.reports[id].cursor=0 end;save();return j
+end
+local function jobReply(j)
+ local task=tasks[j.task]
+ local palette={};for k in pairs(task.need)do palette[k]=P.palette[k]end
+ return {status="JOB",task=task.id,points=task.points,palette=palette,slots=j.slots,amounts=j.amounts,dock=j.dock,dockPos=S.docks[j.dock].pos,park=nil,cruise=cruise,budget=j.budget,phase=j.phase}
+end
+local function allowedFlight(id,j,p)
+ if not p or not C.integer(p.x)or not C.integer(p.y)or not C.integer(p.z)then return false end
+ if C.eq(p,S.parks[id])then return true end
+ if j.dock and C.eq(p,S.docks[j.dock].pos)then return true end
+ if p.y~=cruise-1 then return false end
+ for _,b in ipairs(tasks[j.task].points)do if b.x==p.x and b.z==p.z then return true end end
+ return false
+end
+local function view(m)
+ if not P or not S.place then return {status="WAIT",detail="Select and place a project"}end
+ local boxes={};local near=m.pos
+ if type(near)~="table"or not tonumber(near.x)or not tonumber(near.y)or not tonumber(near.z)then return {status="ERROR",detail="GPS needed"}end
+ for _,r in ipairs(P.runs)do
+  local x,y,z=C.transform(P,S.place,r.x,r.y,r.z);local xx,yy,zz=C.transform(P,S.place,r.x+r.n-1,r.y,r.z)
+  x,z,xx,zz=math.min(x,xx),math.min(z,zz),math.max(x,xx),math.max(z,zz)
+  if math.abs(x-near.x)<24 and math.abs(y-near.y)<24 and math.abs(z-near.z)<24 then
+   boxes[#boxes+1]={x=x,y=y,z=z,w=xx-x+1,h=1,d=zz-z+1};if #boxes>=192 then break end
+  end
+ end
+ local w,h,l=C.dim(P,S.place.rot);return {status="VIEW",place=S.place,w=w,h=h,l=l,boxes=boxes,project=S.project,total=P.total}
+end
+local function handle(id,m)
+ if type(m)~="table"or not m.req then return end
+ if id==S.preview and m.kind=="view"then reply(id,m,view(m));return end
+ if not worker(id)then return end
+ seen[id]=os.clock()
+ if m.pos then S.reports[id]={pos=m.pos,status=m.status or m.kind,fuel=m.fuel,cursor=m.cursor}end
+ if m.kind=="register"then
+  assert(C.eq(m.pos,S.parks[id]),"Go to assigned park "..C.pos(S.parks[id]))
+  assert(not S.jobs[id],"Worker has saved active job; preserve its state")
+  S.ready[id]=true;save();reply(id,m,{status="OK",park=S.parks[id]});return
+ end
+ assert(S.ready[id],"Worker not registered")
+ local j=S.jobs[id]
+ if m.kind=="poll"then
+  if not S.active then reply(id,m,{status="PAUSE"});return end
+  if j then
+   if m.task and m.task~=j.task then reply(id,m,{status="ERROR",detail="Task mismatch"});return end
+   if not m.task then reply(id,m,jobReply(j))else reply(id,m,{status="GO"})end
+  elseif m.task then
+   if S.lastDone and S.lastDone[id]==m.task then reply(id,m,{status="FINISHED"})else reply(id,m,{status="ERROR",detail="No matching host task"})end
+  else
+   assert(C.eq(m.pos,S.parks[id]),"Not at assigned park")
+   local v=allocate(id,m);reply(id,m,v and jobReply(v)or{status="WAIT"})
+  end
+  return
+ end
+ assert(j and m.task==j.task,"No matching active task")
+ if m.kind=="finish"and S.done[j.task]then reply(id,m,{status="OK"});return end
+ if not S.active then reply(id,m,{status="PAUSE"});return end
+ if m.kind=="stage"then
+  assert(j.phase=="PREP"or j.phase=="FILL"or j.phase=="READY","Wrong loading stage")
+  local d=S.docks[j.dock]
+  assert(S.leases[j.dock]==id,"Dock not owned")
+  if j.phase=="PREP"then archive(d);j.phase="FILL";save()end
+  if j.phase=="FILL"then
+   local ok,why=fill(d,j.slots)
+   if not ok then reply(id,m,{status="WAIT",detail=why});return end
+   j.phase="READY";save()
+  end
+  reply(id,m,{status="OK"});return
+ elseif m.kind=="loaded"then
+  assert(j.phase=="READY"or j.phase=="LOADED","Wrong pickup phase")
+  assert(C.eq(m.pos,S.docks[j.dock].pos)and not next(stageList(S.docks[j.dock])),"Pickup not physically empty")
+  j.phase="LOADED";save();reply(id,m,{status="OK"});return
+ elseif m.kind=="flight"then
+  assert(allowedFlight(id,j,m.target),"Destination not in assigned task/dock/park")
+  if S.flight then
+   if S.flight.id==id and S.flight.nonce==m.nonce and C.eq(S.flight.target,m.target)then reply(id,m,{status="OK"});return end
+   reply(id,m,{status="WAIT",detail="Air lane reserved"});return
+  end
+  S.flight={id=id,nonce=m.nonce,target=m.target};save();reply(id,m,{status="OK"});return
+ elseif m.kind=="flight_done"then
+  if S.lastFlight and S.lastFlight[id]==m.nonce then reply(id,m,{status="OK"});return end
+  assert(S.flight and S.flight.id==id and S.flight.nonce==m.nonce and C.eq(m.pos,S.flight.target),"Flight not confirmed at target")
+  S.flight=nil;S.lastFlight=S.lastFlight or {};S.lastFlight[id]=m.nonce;save();reply(id,m,{status="OK"});return
+ elseif m.kind=="departed"then
+  if j.phase=="BUILD"then reply(id,m,{status="OK"});return end
+  local b=tasks[j.task].points[1]
+  assert(j.phase=="LOADED"and m.pos and m.pos.x==b.x and m.pos.z==b.z and m.pos.y==cruise-1,"Not at first build column")
+  assert(S.leases[j.dock]==id,"Dock lease lost")
+  S.leases[j.dock]=nil;j.dock=nil;j.phase="BUILD";save();reply(id,m,{status="OK"});return
+ elseif m.kind=="return"then
+  assert(j.phase=="BUILD"or j.phase=="RETURN","Wrong return stage")
+  assert(m.cursor==#tasks[j.task].points,"Task not fully checkpointed")
+  if j.phase=="BUILD"then local d=freeDock();if not d then reply(id,m,{status="WAIT",detail="Waiting for free return dock"});return end
+   S.leases[d]=id;j.dock=d;j.phase="RETURN";save()end
+  reply(id,m,{status="OK",dock=j.dock,dockPos=S.docks[j.dock].pos});return
+ elseif m.kind=="finish"then
+  assert(j.phase=="RETURN"and m.cursor==#tasks[j.task].points and C.eq(m.pos,S.parks[id]),"Not completed at park")
+  assert(S.leases[j.dock]==id,"Return dock lease lost")
+  S.leases[j.dock]=nil;S.jobs[id]=nil;S.done[j.task]=true;S.lastDone=S.lastDone or {};S.lastDone[id]=j.task;if S.drain and not next(S.jobs)then S.active=false;S.drain=nil end;save();advanceWindow();reply(id,m,{status="OK"});return
+ end
+ reply(id,m,{status="ERROR",detail="Unknown request"})
+end
+local function accept(id,m)
+ if type(m)=="table"and m.kind=="finish"and S.lastDone and S.lastDone[id]==m.task and not S.jobs[id]then reply(id,m,{status="OK"});return end
+ local ok,e=pcall(handle,id,m)
+ if not ok and type(m)=="table"and m.req and worker(id)then reply(id,m,{status="ERROR",detail=tostring(e)})end
+end
+local page=1;local mon=peripheral.find("monitor")
+local function draw(t)
+ local w,h=t.getSize()
+ local function row(y,s,fg,bg)
+  if y>h or y<=0 then return end;t.setCursorPos(1,y)
+  if t.isColor()then t.setTextColor(fg or colors.white);t.setBackgroundColor(bg or colors.black)end
+  t.write((s..string.rep(" ",w)):sub(1,w))
+ end
+ row(1," UNIVERSAL SCHEMATIC BUILDER",colors.white,colors.blue)
+ row(2," "..tostring(S.project or "NO PROJECT").."  "..(S.finished and "DELIVERED"or S.drain and "RETURN QUEUED"or S.active and "RUNNING"or"PAUSED"),colors.cyan)
+ local done=doneCount()
+ for id,j in pairs(S.jobs)do local r=S.reports[id];if r then done=done+math.min(#tasks[j.task].points,r.cursor or 0)end end
+ row(3,("%d / %d blocks | %d workers"):format(done,P and P.total or 0,#S.ids),colors.lime)
+ local win=windows and windows[S.window or 1];row(4,"Region "..tostring(win or "-").." | 5x5 max")
+ if win then local a,b=win:match("^(-?%d+):(-?%d+)$");a,b=tonumber(a),tonumber(b);row(5,("Chunks X%d..%d Z%d..%d"):format(a*5,a*5+4,b*5,b*5+4),colors.yellow)else row(5,"")end
+ local per=math.max(1,h-8)
+ page=math.max(1,math.min(page,math.ceil(#S.ids/per)))
+ for i=1,per do local id=S.ids[(page-1)*per+i];local r=id and(S.reports[id]or {})
+  row(i+5,id and (id.." "..(seen[id]and os.clock()-seen[id]<15 and tostring(r.status or "READY")or"OFFLINE").." "..C.pos(r.pos))or"")
+ end
+ row(h-2,"PAGE "..page.."/"..math.ceil(#S.ids/per))
+ row(h-1,"[S] START     [P] PAUSE    [N] NEXT",colors.white,colors.blue)
+ row(h,"[D] DEPOT   [Q] EXIT")
+end
+local function display()draw(term);if mon then pcall(draw,mon)end end
+local function start()
+ if not(S.confirmed and not S.finished and tasks)then print("Select, place, confirm a project first");return end
+ for _,id in ipairs(S.ids)do if not S.ready[id]or not seen[id]or os.clock()-seen[id]>15 then print("Wait for worker "..id);return end end
+ S.drain=nil;S.active=true;save()
+end
+local function depot()
+ S.drain=true;if not next(S.jobs)then S.active=false;S.drain=nil else S.active=true end;save()
+end
+local function chatCommand(player,message)
+ if not S.chatowner or type(player)~="string"or player:lower()~=S.chatowner:lower()or type(message)~="string"then return end
+ local args=words(message)
+ if args[1]~="!build"then return end
+ local ok,e=pcall(function()
+  if args[2]=="place"then
+   idle();assert(P and not S.confirmed,"Select an unconfirmed project")
+   local p=C.xyz(args[3],args[4],args[5]);p.rot=assert(C.integer(args[6]or 0));p.mirror=args[7]=="mirror"
+   assert(p.rot==0 or p.rot==90 or p.rot==180 or p.rot==270,"Invalid rotation")
+   cruise=checkPlacement(p);tasks,windows=C.plan(P,p);S.place=p;save();print("Placement set by "..player)
+  elseif args[2]=="pause"then S.active=false;save()
+  elseif args[2]=="depot"then depot()
+  elseif args[2]=="confirm"then
+   idle();assert(tasks and not S.confirmed,"Select/place project first")
+   S.confirmed=true;S.window=1;save();print("Placement confirmed; press S to begin.")
+  elseif args[2]=="start"then start()end
+ end)
+ if not ok then print("Chat command rejected: "..tostring(e))end
+end
+if USB_TEST then return {handle=accept,state=function()return S end,start=start,chat=chatCommand,view=view}end
+while true do
+ local timer=os.startTimer(.5)
+ local e,a,b,c,d=os.pullEvent()
+ if e=="rednet_message"and c==C.proto then accept(a,b)
+ elseif e=="chat_message"then chatCommand(b,c)
+ elseif e=="char"then
+  if a:lower()=="s"then start()
+  elseif a:lower()=="p"then S.active=false;save()
+  elseif a:lower()=="d"then depot()
+  elseif a:lower()=="n"then page=page+1;local _,h=term.getSize();if page>math.ceil(#S.ids/math.max(1,h-8))then page=1 end
+  elseif a:lower()=="q"then S.active=false;save();return end
+ elseif e=="monitor_touch"and mon then
+  local _,h=mon.getSize();if c==h-1 then if b<=10 then start()elseif b<=24 then S.active=false;save()else page=page+1 end end
+ elseif e=="timer"and a==timer then display()end
+ os.cancelTimer(timer)
+ -- Refresh even during busy message traffic.
+ if not _lastDraw or os.clock()-_lastDraw>.5 then _lastDraw=os.clock();display()end
+end
