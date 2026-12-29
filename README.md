@@ -40,11 +40,25 @@ wget run https://raw.githubusercontent.com/Aziankevvv/UniversalSchematicBuilder/
 ```
 
 This launches the guided setup. Click **START SETUP** or press S. Enter:
-1. Every worker's own ComputerCraft ID (run `id` on each Turtle), separated by spaces. Do not include the host, GPS stations or Pocket ID.
+1. Every worker's own ComputerCraft ID (run `id` on each Turtle). Enter individual IDs, consecutive ranges such as `1-64`, or a mix separated by spaces. Do not include the host, GPS stations or Pocket ID.
 2. First park XYZ and number of columns. Parks are a two-block-spaced grid, with two-block spacing on X and Z.
 3. Number of loading chests (1–16), each exact wired peripheral name and actual chest XYZ (not the Turtle position one block above).
 4. Optional preview computer ID and resource inventories. Use `peripherals` to identify peripheral names.
 5. Verify the printed ID/park assignments and confirm YES. Put each worker at its exact assigned park.
+
+#### Register many workers quickly
+
+In the New Setup worker ID field:
+
+| Input | Result |
+| --- | --- |
+| `1-64` | All 64 consecutive IDs from 1 through 64 |
+| `range 1 64` | The same inclusive range |
+| `2001-2064` | 64 consecutive IDs starting at 2001 |
+| `1-10 15 20-23` | 15 selected worker IDs, including gaps |
+| `1 64` | Exactly two workers: ID 1 and ID 64 |
+
+Use a range only if every ID in it actually belongs to a building Turtle. Duplicate IDs, descending ranges, invalid IDs and more than 64 workers are rejected. The host still checks for conflicts with the host and preview IDs. Verify the printed ID/park assignments before confirming setup.
 
 #### Example computer IDs for a different installation
 
@@ -69,28 +83,28 @@ usb_host condenser projecte:condenser_123 minecraft:quartz_block@0
 
 The MK1 rule only takes matching target material from slots 2–91; MK2 only uses the output section (43–84). For an unfamiliar condenser layout, use an ordinary intermediate chest instead.
 
-### B. Existing Eclipse Luna fleet (preconfigured profile)
+### B. Existing Eclipse Luna fleet (configuration import)
 
-The preconfigured example contains **64 workers, 16 loading docks** and chat owner `Aziankevvv`. These are the exact IDs for this specific existing installation, not mandatory IDs for other players:
+The following is an illustrative 64-worker, 16-dock installation. **Do not copy these example IDs unless they actually match your own computers.** The importer reads your real existing configuration automatically.
 
 | Example ID(s) | Device | Description |
 | --- | --- | --- |
-| `6945` | Host | The central construction computer. Install the host program here and use this ID when registering all workers and connecting the preview. |
-| `6944` | Worker | The first original Turtle's individual ID. |
-| `6946`–`6952` | Workers | Seven additional original Turtles. Each number identifies one Turtle. |
-| `6954`–`6970` | Workers | Seventeen more Turtles, for a total of 25. |
-| `6972`–`7010` | Workers | Thirty-nine additional Turtles, bringing the total to 64. |
-| `6953` | Pocket / preview | The Advanced Ender Pocket Computer. This is not a building worker; authorize its own ID for the preview. |
+| `2000` | Host | The central construction computer, containing the saved Eclipse configuration. Use this host ID when registering workers and connecting the preview. |
+| `2001` | Worker | The first original Turtle's individual ID. |
+| `2002-2008` | Workers | Seven additional original Turtles. Each number identifies one Turtle. |
+| `2009-2025` | Workers | Seventeen more Turtles, for a total of 25. |
+| `2026-2064` | Workers | Thirty-nine additional Turtles, bringing the total to 64. |
+| `2065` | Pocket / preview | The Advanced Ender Pocket Computer. This is not a building worker; its own ID is authorized for the preview. |
 
-For example, on Turtle `6944` or Turtle `6972`, the worker installer still receives **6945** because that is the host it contacts. The program identifies each worker from its own ComputerCraft ID automatically. On Pocket `6953`, run `usb_preview 6945`. If using Overlay Glasses on a Neural Interface with a different ID, authorize that device instead using `usb_host preview YOUR_NEURAL_ID`.
+For example, on Turtle `2001` or Turtle `2064`, the worker installer still receives **2000** because the argument is the host it contacts. The program identifies each worker from its own ComputerCraft ID automatically. On Pocket `2065`, run `usb_preview 2000`. Use `usb_host preview 2065` on the host if the preview ID was not imported. If using Overlay Glasses on a Neural Interface with a different ID, authorize that device's actual ID instead.
 
-The `install_eclipse.lua` import is specific to this preconfigured fleet. For other IDs, choose the guided New Setup and enter the actual worker and preview IDs. Do not type a range unless a command explicitly supports one; in the New Setup worker field list individual IDs separated by spaces.
+The importer reads the existing 64 worker IDs and 16 docks, regardless of their actual computer IDs. An existing paired Pocket ID is imported if present. The original preconfigured profile remains recognized, but its IDs are not required for other installations. For a fresh setup, enter `2001-2064` as an example of a consecutive 64-worker range.
 
 It reads the actual saved Eclipse park assignments, dock names and coordinates, and registered resource inventories directly from the selected host's Eclipse Group checkpoint. It does not guess the ID-to-park order and does not change the old checkpoint.
 
 **Only switch after all 64 Turtles are back at their parks, Eclipse is paused, its dock/return leases are finished, and all worker inventories are empty.** If the importer refuses, do not delete the Eclipse state or bypass its checks. Stop all running Eclipse programs including automatic startup loops before starting the new builder.
 
-On **host 6945**, not a Turtle:
+On your existing **host** (example: ID 2000), not a Turtle:
 
 ```text
 wget run https://raw.githubusercontent.com/Aziankevvv/UniversalSchematicBuilder/main/install_eclipse.lua
@@ -115,15 +129,15 @@ On each new USB worker, while at its assigned park, supply initial fuel (one coa
 
 Fresh worker:
 ```text
-wget run https://raw.githubusercontent.com/Aziankevvv/UniversalSchematicBuilder/main/usb_install.lua worker 6945
+wget run https://raw.githubusercontent.com/Aziankevvv/UniversalSchematicBuilder/main/usb_install.lua worker 2000
 ```
 
 Existing Eclipse worker, after its old program is stopped:
 ```text
-wget run https://raw.githubusercontent.com/Aziankevvv/UniversalSchematicBuilder/main/usb_install.lua worker 6945 SWITCH
+wget run https://raw.githubusercontent.com/Aziankevvv/UniversalSchematicBuilder/main/usb_install.lua worker 2000 SWITCH
 ```
 
-Replace 6945 with your own host ID when using a different installation. The installer stores the original startup as a backup when SWITCH is selected, installs the USB worker, checks GPS and registers the worker, then reboots into the new startup. The old program and checkpoint files remain. This is necessary once because the previous Eclipse updater only understands its own program. Once USB registration is complete, use the **central updater** for all future USB worker updates.
+Replace 2000 with your actual host ID if it differs from this example. The installer stores the original startup as a backup when SWITCH is selected, installs the USB worker, checks GPS and registers the worker, then reboots into the new startup. The old program and checkpoint files remain. This is necessary once because the previous Eclipse updater only understands its own program. Once USB registration is complete, use the **central updater** for all future USB worker updates.
 
 Verify all workers are online. The host command `usb_host positions` lists the actual IDs and parks. A Turtle at the wrong park refuses registration.
 
@@ -161,7 +175,7 @@ Equip the Neural Interface, insert Overlay Glasses into its module slot and an E
 On the Neural Interface computer (or Pocket for coordinate-only text preview):
 ```text
 wget run https://raw.githubusercontent.com/Aziankevvv/UniversalSchematicBuilder/main/usb_install.lua preview
-usb_preview 6945
+usb_preview 2000
 ```
 
 A blue translucent wireframe shows the rotated dimensions and a yellow box identifies the origin. Up to 192 nearby block runs are projected as translucent boxes, not millions of individual textured blocks. The view refreshes while you walk; Q exits and removes the overlay. Confirm GPS alignment while stationary before building. Plethora's eye-positioned Neural Modem and glasses use the same coordinate basis in 1.12.2-1.2.3. An optional second argument applies a manual Y calibration offset if needed. Large previews are bounded for performance and render distance, not a fully textured Schematica printer.
@@ -174,7 +188,7 @@ usb_host chatowner YourMinecraftName
 usb_host run
 ```
 
-The preconfigured profile defaults to Aziankevvv. Commands are accepted only from the registered username in Computronics' `chat_message` event. Use normal chat (not a slash-command):
+For any other installation, set your own chat owner explicitly. Commands are accepted only from the registered username in Computronics' `chat_message` event. Use normal chat (not a slash-command):
 ```text
 !build place 2150 160 6200 90
 !build place 2150 160 6200 180 mirror

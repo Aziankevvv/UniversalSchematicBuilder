@@ -3,6 +3,33 @@ local C=dofile("usb_common.lua")
 local A={...};local base="usb_host_state"
 local S=C.load(base);local function save()C.save(base,S)end
 local function words(s)local t={};for w in s:gmatch("%S+")do t[#t+1]=w end;return t end
+local function workerIDs(input)
+ local ids,seen={},{}
+ local function add(id)
+  assert(id and id>=0 and id<=2147483647 and id==math.floor(id),"Invalid worker ID")
+  assert(not seen[id],"Duplicate worker ID "..id)
+  assert(#ids<64,"Enter at most 64 worker IDs")
+  seen[id]=true;ids[#ids+1]=id
+ end
+ local tokens=words(input)
+ if tokens[1]=="range"then
+  assert(#tokens==3 and tokens[2]:match("^%d+$")and tokens[3]:match("^%d+$"),"Usage: range FIRST LAST")
+  tokens={tokens[2].."-"..tokens[3]}
+ end
+ for _,token in ipairs(tokens)do
+  local lo,hi=token:match("^(%d+)%-(%d+)$")
+  if lo then
+   lo,hi=tonumber(lo),tonumber(hi)
+   assert(lo<=2147483647 and hi<=2147483647 and lo<=hi and hi-lo+1<=64-#ids,"Invalid range or more than 64 IDs")
+   for id=lo,hi do add(id)end
+  else
+   assert(token:match("^%d+$"),"Use IDs or ranges, e.g. 1-64")
+   add(tonumber(token))
+  end
+ end
+ assert(#ids>=1,"Enter at least one worker ID")
+ return ids
+end
 local function ask(q,default)
  print(q..(default and (" ["..default.."]")or ""));local s=read();if s==""then return default end;return s
 end
@@ -53,11 +80,12 @@ local function setup(mode)
  if mode=="2"or mode=="eclipse"then
   local legacy=assert(C.load("luna_group_host_state"),"No Eclipse Luna Group host state on this computer")
   assert(not legacy.active and not legacy.lease and not next(legacy.dockLeases or {})and not next(legacy.returnLeases or {})and not next(legacy.earlyFlights or {})and not legacy.depotSweep and not legacy.setupLease,"Return and park the Eclipse fleet, finish dock transfers and pause first")
-  local profile=C.profile();assert(os.getComputerID()==profile.host,"Run on Eclipse host 6945, not a Turtle")
+  local profile=C.profile()
+  local known=os.getComputerID()==profile.host and #legacy.ids==#profile.ids
   local wanted={};for _,id in ipairs(profile.ids)do wanted[id]=true end
   assert(#legacy.ids==64,"Expected 64 actual Eclipse workers")
   for i,id in ipairs(legacy.ids)do
-   assert(wanted[id],"Unexpected Eclipse worker ID "..id);wanted[id]=nil
+   if not wanted[id]then known=false end;wanted[id]=nil
    local p=legacy.parks[i];local report=legacy.reports[id]
    assert(report and C.eq(report.pos,p),"Worker "..id.." is not confirmed at its park")
    n.ids[#n.ids+1]=id;n.parks[id]=C.xyz(p.x,p.y,p.z)
@@ -65,7 +93,9 @@ local function setup(mode)
   for _,d in ipairs(legacy.docks or {})do n.docks[#n.docks+1]={name=d.pickup,pos=C.xyz(d.pos.x,d.pos.y+1,d.pos.z)}end
   assert(#n.docks==16,"Expected sixteen configured Eclipse docks")
   for name,r in pairs(legacy.sources or {})do n.sources[name]={size=r.size,condenser=r.condenser or false,target=r.target}end
-  n.preview=profile.pocket;n.chatowner="Aziankevvv"
+  n.preview=legacy.remote and C.integer(legacy.remote.id)or(known and profile.pocket or nil)
+  assert(n.preview==nil or(n.preview>=0 and n.preview~=os.getComputerID()),"Invalid imported preview ID")
+  n.chatowner=known and "Aziankevvv"or nil
   validateConfig(n)
   print("Imported 64 actual worker IDs, 16 docks, parks, source inventories.")
   print("Eclipse checkpoint is READ ONLY. Do not run both systems together.")
@@ -73,7 +103,7 @@ local function setup(mode)
  else
   print("NEW SETUP | Host ID "..os.getComputerID())
   print("List all worker computer IDs. Use 'id' on each Turtle.")
-  local ids=words(ask("Space-separated worker IDs:"))
+  local ids=workerIDs(ask("Worker IDs or ranges (e.g. 1-64 or 1 2 3):"))
   local anchor=parsedXYZ(ask("First park X Y Z:"))
   local columns=assert(C.integer(ask("Parking columns",tostring(math.min(8,#ids)))),"Invalid column count")
   assert(columns>=1 and columns<=64,"Invalid column count")

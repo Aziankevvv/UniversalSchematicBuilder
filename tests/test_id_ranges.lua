@@ -1,0 +1,12 @@
+local f=assert(io.open("usb_host.lua","r"));local s=f:read("*a");f:close()
+local a=assert(s:find("local function words",1,true))
+local b=assert(s:find("local function ask(q,default)",a,true))
+local parse=assert(load(s:sub(a,b-1).."\nreturn workerIDs"))()
+local a=parse("1-64");assert(#a==64 and a[1]==1 and a[64]==64)
+assert(table.concat(parse("range 1 64")," ")==table.concat(a," "))
+local b=parse("1 64");assert(#b==2 and b[2]==64)
+local c=parse("1-10 15 20-23");assert(#c==15 and c[11]==15 and c[15]==23)
+assert(#parse("2001-2064")==64)
+assert(#parse("2147483647")==1)
+for _,bad in ipairs({"1-65","1-10 10","64-1","1.5","", "-2","1-2147483647","2147483648","range 1 3 4","1-64 70"})do assert(not pcall(parse,bad),"Accepted invalid input "..bad)end
+print("PASS: inclusive 64-ID ranges, explicit range notation, mixed/individual IDs, upper bound and duplicate rejection")
