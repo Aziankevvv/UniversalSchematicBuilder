@@ -46,6 +46,17 @@ This launches the guided setup. Click **START SETUP** or press S. Enter:
 4. Optional preview computer ID and resource inventories. Use `peripherals` to identify peripheral names.
 5. Verify the printed ID/park assignments and confirm YES. Put each worker at its exact assigned park.
 
+#### Example computer IDs for a different installation
+
+| Example ID | Device | What the number means |
+| --- | --- | --- |
+| `2000` | Host computer | The construction controller's own computer ID. All workers and the preview connect to this ID. |
+| `2001` | Worker Turtle 1 | The first Turtle's own unique computer ID. |
+| `2002` | Worker Turtle 2 | The second Turtle's own unique computer ID. |
+| `2003` | Pocket / preview computer | The optional preview device's own computer ID. Authorize this ID on the host. |
+
+Run `id` on each device to discover its real number. These are illustrative IDs only. In this example, enter `2001 2002` in the worker ID field and `2003` in the preview ID field. On both Turtles use `wget run https://raw.githubusercontent.com/Aziankevvv/UniversalSchematicBuilder/main/usb_install.lua worker 2000`. On the Pocket run `usb_preview 2000` after installing the preview program. The argument `2000` is the **host ID**, not the individual Turtle or Pocket ID. Do not enter chest peripheral suffixes, GPS coordinates, or rotations in the computer ID fields.
+
 Add more resource chests after setup using:
 ```text
 usb_host store minecraft:ironchest_crystal_123
@@ -60,12 +71,20 @@ The MK1 rule only takes matching target material from slots 2–91; MK2 only use
 
 ### B. Existing Eclipse Luna fleet (preconfigured profile)
 
-The profile already contains **Host 6945, Pocket 6953, 64 workers, 16 loading docks** and chat owner `Aziankevvv`:
+The preconfigured example contains **64 workers, 16 loading docks** and chat owner `Aziankevvv`. These are the exact IDs for this specific existing installation, not mandatory IDs for other players:
 
-- 6944
-- 6946–6952
-- 6954–6970
-- 6972–7010
+| Example ID(s) | Device | Description |
+| --- | --- | --- |
+| `6945` | Host | The central construction computer. Install the host program here and use this ID when registering all workers and connecting the preview. |
+| `6944` | Worker | The first original Turtle's individual ID. |
+| `6946`–`6952` | Workers | Seven additional original Turtles. Each number identifies one Turtle. |
+| `6954`–`6970` | Workers | Seventeen more Turtles, for a total of 25. |
+| `6972`–`7010` | Workers | Thirty-nine additional Turtles, bringing the total to 64. |
+| `6953` | Pocket / preview | The Advanced Ender Pocket Computer. This is not a building worker; authorize its own ID for the preview. |
+
+For example, on Turtle `6944` or Turtle `6972`, the worker installer still receives **6945** because that is the host it contacts. The program identifies each worker from its own ComputerCraft ID automatically. On Pocket `6953`, run `usb_preview 6945`. If using Overlay Glasses on a Neural Interface with a different ID, authorize that device instead using `usb_host preview YOUR_NEURAL_ID`.
+
+The `install_eclipse.lua` import is specific to this preconfigured fleet. For other IDs, choose the guided New Setup and enter the actual worker and preview IDs. Do not type a range unless a command explicitly supports one; in the New Setup worker field list individual IDs separated by spaces.
 
 It reads the actual saved Eclipse park assignments, dock names and coordinates, and registered resource inventories directly from the selected host's Eclipse Group checkpoint. It does not guess the ID-to-park order and does not change the old checkpoint.
 
