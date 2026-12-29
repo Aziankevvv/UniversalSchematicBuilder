@@ -108,12 +108,38 @@ local function setup(mode)
   local columns=assert(C.integer(ask("Parking columns",tostring(math.min(8,#ids)))),"Invalid column count")
   assert(columns>=1 and columns<=64,"Invalid column count")
   for i,v in ipairs(ids)do local id=assert(C.integer(v),"Invalid worker ID");n.ids[i]=id;n.parks[id]=C.xyz(anchor.x+2*((i-1)%columns),anchor.y,anchor.z+2*math.floor((i-1)/columns))end
-  local nd=assert(C.integer(ask("Number of loading chests (1-16)","1")));assert(nd>=1 and nd<=16)
-  print("Use 'peripherals' to match wired names to chests.")
-  for i=1,nd do
-   local name=ask("Dock "..i.." peripheral name:")
-   local p=parsedXYZ(ask("Chest coordinates X Y Z:"));p.y=p.y+1
-   n.docks[i]={name=name,pos=p}
+  local dockInput=assert(ask("Loading chests: number (1-16) or crystal ID range (e.g. 100-115)","1"))
+  local first,last=dockInput:match("^(%d+)%-(%d+)$")
+  if first then
+   first,last=C.integer(first),C.integer(last)
+   assert(first and last and first>=0 and last<=2147483647 and last-first>=1 and last-first<16,"Enter a range of 2-16 consecutive Crystal Chest IDs")
+   local count=last-first+1
+   print("Found range: "..count.." Crystal Chests. Check the physical ID order.")
+   local a=parsedXYZ(ask("First CHEST block X Y Z ("..first.."):"))
+   local b=parsedXYZ(ask("Last CHEST block X Y Z ("..last.."):"))
+   local dx,dz=b.x-a.x,b.z-a.z
+   assert(a.y==b.y and (dx==0 or dz==0)and math.abs(dx)+math.abs(dz)==count-1,"Chest endpoints must form one adjacent, level row of "..count)
+   local seen={}
+   for _,name in ipairs(peripheral.getNames())do
+    local suffix=name:match("^minecraft:ironchest_crystal_(%d+)$")
+    if suffix then seen[tonumber(suffix)]=name end
+   end
+   for i=0,count-1 do
+    local name=assert(seen[first+i],"Crystal Chest not connected: "..(first+i))
+    local p=C.xyz(a.x+dx*i/(count-1),a.y+1,a.z+dz*i/(count-1))
+    C.list(name);assert(peripheral.call(name,"size")>=32,"Dock needs >=32 slots: "..name)
+    n.docks[i+1]={name=name,pos=p}
+    print(name.." => chest "..C.pos(C.xyz(p.x,p.y-1,p.z)))
+   end
+   assert(yes("Confirm the physical chest order and coordinates?"),"Cancelled")
+  else
+   local nd=assert(C.integer(dockInput));assert(nd>=1 and nd<=16)
+   print("Use 'peripherals' to match wired names to chests.")
+   for i=1,nd do
+    local name=ask("Dock "..i.." peripheral name:")
+    local p=parsedXYZ(ask("Chest coordinates X Y Z:"));p.y=p.y+1
+    n.docks[i]={name=name,pos=p}
+   end
   end
   local p=ask("Optional preview/Pocket computer ID, or 'none'","none")
   if p~="none"then n.preview=assert(C.integer(p));assert(n.preview>=0 and n.preview~=os.getComputerID())end

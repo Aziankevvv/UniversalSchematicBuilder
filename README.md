@@ -64,6 +64,8 @@ This launches the guided setup. Click **START SETUP** or press S. Enter:
 4. Optional preview computer ID and resource inventories. Use `peripherals` to identify peripheral names.
 5. Verify the printed ID/park assignments and confirm YES. Put each worker at its exact assigned park.
 
+**Quick Crystal Chest row setup:** At the loading chests prompt, enter a consecutive peripheral suffix range such as `100-115` instead of a count. Then enter the first and last CHEST block XYZ. The host checks all 16 connected `minecraft:ironchest_crystal_*` names, interpolates the adjacent positions in either direction, and shows the mapping for confirmation. The physical ID order must match the direction you enter. Mixed or nonconsecutive rows still use individual entries. Use the actual chest block Y, not the Turtle standing above it.
+
 #### Register many workers quickly
 
 Enter worker IDs in the New Setup worker ID field:
