@@ -291,7 +291,7 @@ An Advanced Ender Pocket Computer can control the host while a separate Neural I
 If upgrading an existing Universal Schematic Builder host, press **Q** on its dashboard to pause and exit, then run:
 
 ```text
-wget run https://raw.githubusercontent.com/Aziankevvv/UniversalSchematicBuilder/main/usb_remote_update.lua
+wget run https://raw.githubusercontent.com/Aziankevvv/UniversalSchematicBuilder/main/usb_depot_update.lua
 usb_host remote 2065
 usb_host run
 ```
@@ -307,4 +307,18 @@ usb_remote 2000
 
 Replace 2000 with the construction host's actual ID. Afterwards `usb_remote` remembers the host. The display refreshes every second, with progress, worker status, loading dock usage, and the current region. Click the buttons or use **S** (start/resume), **P** (pause), **D** (depot), **N** (next worker page), **Q** (exit the remote only).
 
-DEPOT drains assigned jobs and returns workers to their parks before pausing; it does not immediately abandon an unfinished task, particularly a repair opening. Start retains the host's confirmed-placement and online-worker checks. A command acknowledgement confirms acceptance, not physical completion. A lost acknowledgement is not automatically retried. Remote authorization is stored independently from the preview; use `usb_host remote off` while paused to revoke it. ComputerCraft Rednet ID filtering is not cryptographic authentication; operate on a trusted network.
+DEPOT requests a checkpointed return to each assigned park. Updated workers finish a safe movement or close any temporary repair openings, preserve their unfinished task and cargo, and resume the same cursor on START. Legacy workers drain their assigned tasks before parking. Start retains the host's confirmed-placement and online-worker checks. A command acknowledgement confirms acceptance, not physical completion. A lost acknowledgement is not automatically retried. Remote authorization is stored independently from the preview; use `usb_host remote off` while paused to revoke it. ComputerCraft Rednet ID filtering is not cryptographic authentication; operate on a trusted network.
+
+### Short depot routes and rolling updates
+
+For an aligned depot (one dock per distinct row, all parks aligned on those rows and clear of the construction footprint), park-to-dock and dock-to-park traffic flies only two blocks above the highest depot position. Up to 16 chests may be leased and loaded in parallel. Adjacent short-flight rows are staggered to protect the GPS heading probe, including after a restart. Long trips to the building still use the building's safe cruise height. An unaligned depot falls back to the original high route. Keep the low flight corridor clear of obstacles.
+
+To upgrade an existing host, exit with **Q**, then run:
+
+```text
+wget run https://raw.githubusercontent.com/Aziankevvv/UniversalSchematicBuilder/main/usb_depot_update.lua
+usb_host rollout on
+usb_host run
+```
+
+The host verifies and replaces only its program; all saved projects, jobs, docks, parks, source inventories, remote and preview settings stay intact. Idle parked workers download the verified worker release wirelessly (their normal USB startup is required); assigned legacy workers finish their current task before updating. This avoids resetting active work. Newly updated workers immediately use aligned depot routes for new batches. The rollout turns itself off after all workers report the new capabilities. Do not remove any checkpoint or manually move a worker during an active flight.

@@ -1,4 +1,4 @@
--- Universal Schematic Builder host v0.2 | Independent Pocket remote
+-- Universal Schematic Builder host v0.3 | Short row-based depot routes
 local C=dofile("usb_common.lua")
 local A={...};local base="usb_host_state"
 local S=C.load(base);local function save()C.save(base,S)end
@@ -184,12 +184,12 @@ local function help()
  print("usb_host plan | confirm | run | positions | status")
  print("usb_host parkauto (before worker registration)")
  print("usb_host store PERIPHERAL | condenser PERIPHERAL ITEM@META")
- print("usb_host preview ID | remote ID|off | chatowner NAME | updateworkers | autoalign on|off")
+ print("usb_host preview ID | remote ID|off | chatowner NAME | updateworkers | rollout on|off | autoalign on|off")
 end
 if cmd=="help"then help();return end
 assert(S,"Run usb_host setup first")
 local function idle()
- assert(not S.active and not next(S.jobs)and not S.flight and not next(S.leases),"Pause; all active jobs must finish and workers park")
+ assert(not S.active and not next(S.jobs)and not S.flight and not next(S.depotFlights or {}) and not next(S.leases),"Pause; all active jobs must finish and workers park")
 end
 if cmd=="parkauto"then
  idle();assert(not next(S.ready)and not S.confirmed,"Cannot remap a registered or confirmed fleet")
@@ -247,6 +247,11 @@ if cmd=="store"or cmd=="condenser"then
   S.sources[n]={size=size,condenser=true,target=A[3]}
  else assert(not n:find("condenser",1,true),"Use condenser command");S.sources[n]={size=size}end
  save();return
+end
+if cmd=="rollout"then
+ assert(not S.active,"Pause the host before enabling a worker rollout")
+ assert(A[2]=="on"or A[2]=="off","Use rollout on|off")
+ S.rollout=A[2]=="on";save();print(S.rollout and "Rollout enabled; parked idle workers update automatically"or"Rollout disabled");return
 end
 if cmd=="autoalign"then assert(A[2]=="on"or A[2]=="off");S.autoAlign=A[2]=="on";save();return end
 -- Run update service while safely idle. Workers request updates only when parked.
@@ -314,11 +319,39 @@ local function stock()
 end
 local tasks,windows,cruise
 if S.place then cruise=checkPlacement(S.place);tasks,windows=C.plan(P,S.place)end
+-- Low routes require an aligned depot: one distinct dock per row, each
+-- park aligned with a dock, all columns outside the footprint and probe margin.
+local depot
+local function configureDepot()
+ depot=nil
+ if not S.place or not P or #S.docks<1 then return end
+ local w,h,l=C.dim(P,S.place.rot);local maxY=0
+ local minX,maxX,minZ,maxZ=math.huge,-math.huge,math.huge,-math.huge
+ local function include(p)
+  minX=math.min(minX,p.x);maxX=math.max(maxX,p.x);minZ=math.min(minZ,p.z);maxZ=math.max(maxZ,p.z);maxY=math.max(maxY,p.y)
+ end
+ for _,d in ipairs(S.docks)do include(d.pos)end
+ for _,p in pairs(S.parks)do include(p)end
+ local level=maxY+2
+ if not cruise or level>cruise-3 then return end
+ for _,axis in ipairs({"z","x"})do
+  local cross=axis=="z"and"x"or"z"
+  local safe=(axis=="z"and(maxX<S.place.x-1 or minX>=S.place.x+w+1))or(axis=="x"and(maxZ<S.place.z-1 or minZ>=S.place.z+l+1))
+  if safe then
+   local docks,rows={},{};local valid=true;local dCross=S.docks[1].pos[cross]
+   for i,d in ipairs(S.docks)do local r=d.pos[axis];if docks[r]or d.pos[cross]~=dCross then valid=false;break end;docks[r]=i end
+   if valid then for _,id in ipairs(S.ids)do local r=S.parks[id][axis];if not docks[r]then valid=false;break end;rows[id]=r end end
+   if valid then depot={axis=axis,level=level,docks=docks,rows=rows};return end
+  end
+ end
+end
+configureDepot()
 if cmd=="plan"or cmd=="confirm"then
  assert(tasks,"Select and place a project first")
  local st=stock();local missing=0;print(P.total.." blocks | "..#tasks.." batches | "..#windows.." work regions")
  for k,q in pairs(P.counts)do local have=st[k]or 0;print(k.." "..q.." needed / "..have.." available");missing=missing+math.max(0,q-have)end
  print("Missing now: "..missing.." blocks. Fuel supplied per task.")
+ print(depot and ("Short depot flight Y"..depot.level.." | aligned docks "..#S.docks)or "Depot layout not straight/clear: use safe high flight")
  if cmd=="confirm"then
   idle();assert(not S.confirmed,"Already confirmed");assert(yes("Confirm this exact placement? Building starts only after S."),"Cancelled")
   S.confirmed=true;S.window=1;save()
@@ -328,9 +361,21 @@ end
 assert(cmd=="run","Unknown command; use help")
 C.modem()
 local seen,replyCache={},{}
-local function reply(id,m,v)v.req=m.req;v.kind="reply";v.active=S.active;rednet.send(id,v,C.proto)end
+local rolloutFiles,rolloutRetry
+if S.rollout then
+ local ok,w,c=pcall(function()return C.fetch(C.URL.."usb_worker.lua"),C.fetch(C.URL.."usb_common.lua")end)
+ if ok and load(w)and load(c)and w:find("capDepot=1",1,true)and w:find("capRecall=1",1,true)then
+  rolloutFiles={workerHash=C.hash(w),commonHash=C.hash(c)};rolloutRetry={}
+ else print("Worker rollout download unavailable; current jobs preserved")end
+end
+local function reply(id,m,v)v.req=m.req;v.kind="reply";v.active=S.active;v.recall=S.drain==true;rednet.send(id,v,C.proto)end
 local function worker(id)return S.parks[id]~=nil end
-local function freeDock()
+local function freeDock(id,short)
+ if short and depot and depot.rows[id]then
+  local i=depot.docks[depot.rows[id]]
+  if not S.leases[i]then return i end
+  return nil -- Wait for the worker's own row rather than cross other rows.
+ end
  for i in ipairs(S.docks)do if not S.leases[i]then return i end end
 end
 local function stageList(d)
@@ -387,6 +432,11 @@ end
 local function doneCount()
  local n=0;if tasks then for i in pairs(S.done)do n=n+#tasks[i].points end end;return n
 end
+local function finishRecall()
+ if not S.drain then return end
+ for _,j in pairs(S.jobs)do if not j.recalled then return end end
+ S.active=false;S.drain=nil;save()
+end
 local function advanceWindow()
  if not tasks or not S.confirmed then return end
  while S.window and S.window<=#windows do
@@ -405,7 +455,8 @@ local function allocate(id,m)
  assert(P.version~="USB2"or m.capPlan==2,"Update worker for extended block plan")
  advanceWindow();if S.finished or not S.active then return nil end
  local win=windows[S.window];local busy={};for _,j in pairs(S.jobs)do busy[tasks[j.task].strip]=true end
- local d=freeDock();if not d then return nil end
+ local short=depot and m.capDepot==1
+ local d=freeDock(id,short);if not d then return nil end
  local task
  for _,t in ipairs(tasks)do if t.window==win and not S.done[t.id]and not busy[t.strip]then task=t;break end end
  if not task then return nil end
@@ -413,18 +464,23 @@ local function allocate(id,m)
  local extra=0;local origin=S.docks[d].pos
  for _,other in ipairs(S.docks)do local q=other.pos;extra=math.max(extra,2*(math.abs(q.x-origin.x)+math.abs(q.y-origin.y)+math.abs(q.z-origin.z)))end
  budget=budget+extra
+ if m.capRecall==1 then
+  local p=S.parks[id];local far=0
+  for _,b in ipairs(task.points)do far=math.max(far,2*cruise-p.y-b.y+math.abs(p.x-b.x)+math.abs(p.z-b.z))end
+  budget=budget+2*far+40
+ end
  local fuel=m.fuel=="unlimited"and budget or tonumber(m.fuel)or 0
  local fuelMax=m.limit=="unlimited"and math.huge or tonumber(m.limit)or 0
  assert(fuelMax>=budget,"Not enough fuel capacity for this task")
  local blocks=math.ceil(math.max(0,budget-fuel)/800)
  local slots,amounts=C.manifest(task,P,blocks)
- local j={task=task.id,dock=d,phase="PREP",slots=slots,amounts=amounts,fuelBlocks=blocks,budget=budget}
+ local j={task=task.id,dock=d,phase="PREP",slots=slots,amounts=amounts,fuelBlocks=blocks,budget=budget,depotCruise=short and depot.level or nil}
  S.jobs[id]=j;S.leases[d]=id;if S.reports[id]then S.reports[id].cursor=0 end;save();return j
 end
 local function jobReply(j)
  local task=tasks[j.task]
  local palette={};for k in pairs(task.need)do palette[k]=P.palette[k]end
- return {status="JOB",task=task.id,points=task.points,palette=palette,slots=j.slots,amounts=j.amounts,dock=j.dock,dockPos=S.docks[j.dock].pos,park=nil,cruise=cruise,budget=j.budget,phase=j.phase,repair=S.place.repair or false}
+ return {status="JOB",task=task.id,points=task.points,palette=palette,slots=j.slots,amounts=j.amounts,dock=j.dock,dockPos=S.docks[j.dock].pos,park=nil,cruise=cruise,depotCruise=j.depotCruise,budget=j.budget,phase=j.phase,repair=S.place.repair or false}
 end
 local function allowedFlight(id,j,p)
  if not p or not C.integer(p.x)or not C.integer(p.y)or not C.integer(p.z)then return false end
@@ -433,6 +489,39 @@ local function allowedFlight(id,j,p)
  if p.y~=cruise-1 then return false end
  for _,b in ipairs(tasks[j.task].points)do if b.x==p.x and b.z==p.z then return true end end
  return false
+end
+-- Exclusive row leases live in the checksummed checkpoint. Neighbor rows
+-- are reserved during local travel, because any reboot can require a heading probe.
+local function localConflicts(row,except)
+ for id,f in pairs(S.depotFlights or {})do if id~=except and math.abs(f.row-row)<=1 then return true end end
+ return false
+end
+local function globalConflicts(row,f)
+ if not f then return false end
+ if not depot or not f.from or not f.target then return true end
+ local axis=depot.axis
+ return math.abs(f.from[axis]-row)<=1 or math.abs(f.target[axis]-row)<=1
+end
+local function requestDepot(id,j,m)
+ assert(depot and j.depotCruise==depot.level,"Short depot route unavailable for this job")
+ assert(m.target and m.pos and C.integer(m.nonce),"Invalid depot flight")
+ local row=depot.rows[id];assert(row and j.dock and depot.docks[row]==j.dock and S.leases[j.dock]==id,"Wrong depot row or missing dock lease")
+ local d=S.docks[j.dock].pos;local p=S.parks[id]
+ local from,target
+ local f=(S.depotFlights or {})[id]
+ if j.phase=="RETURN"or ((j.phase=="READY"or j.phase=="LOADED")and C.eq(m.target,p)and (S.drain or f))then from,target=d,p
+ elseif j.phase=="READY"then from,target=p,d else error("Depot flight unavailable in phase "..j.phase)end
+ assert(C.eq(m.target,target),"Wrong local destination")
+ S.depotFlights=S.depotFlights or {}
+ if f then
+  assert(f.nonce==m.nonce and C.eq(f.target,target),"Interrupted local flight differs")
+  reply(id,m,{status="OK"});return
+ end
+ assert(C.eq(m.pos,from),"Local flight must begin at reserved park/dock")
+ if (S.flight and S.flight.id==id)or localConflicts(row,id)or globalConflicts(row,S.flight)then
+  reply(id,m,{status="WAIT",detail="Depot row reserved"});return
+ end
+ S.depotFlights[id]={id=id,nonce=m.nonce,row=row,from=from,target=target,level=depot.level};save();reply(id,m,{status="OK"})
 end
 local function view(m)
  if not P or not S.place then return {status="WAIT",detail="Select and place a project"}end
@@ -454,7 +543,7 @@ local function handle(id,m)
  if id==S.remoteID and (m.kind=="remote_view"or m.kind=="remote_cmd")then remoteRequest(id,m);return end
  if not worker(id)then return end
  seen[id]=os.clock()
- if m.pos then S.reports[id]={pos=m.pos,status=m.status or m.kind,fuel=m.fuel,cursor=m.cursor,capRepair=m.capRepair,capPlan=m.capPlan}end
+ if m.pos then S.reports[id]={pos=m.pos,status=m.status or m.kind,fuel=m.fuel,cursor=m.cursor,capRepair=m.capRepair,capPlan=m.capPlan,capDepot=m.capDepot,capRecall=m.capRecall}end
  if m.kind=="register"then
   assert(not S.jobs[id],"Worker has saved active job; preserve its state")
   if S.autoPark and not S.ready[id] and not S.active and not C.eq(m.pos,S.parks[id])then
@@ -468,7 +557,23 @@ local function handle(id,m)
  end
  assert(S.ready[id],"Worker not registered")
  local j=S.jobs[id]
+ if m.kind=="updated"and S.rollout then
+  if rolloutRetry then rolloutRetry[id]=os.clock()+15 end
+  print("Worker "..id.." update: "..tostring(m.status));reply(id,m,{status="OK"});return
+ end
  if m.kind=="poll"then
+  if rolloutFiles and not j and not m.task and C.eq(m.pos,S.parks[id])and (m.capDepot~=1 or m.capRecall~=1)then
+   if not rolloutRetry[id]or os.clock()>=rolloutRetry[id]then
+    rolloutRetry[id]=os.clock()+10
+    reply(id,m,{status="UPDATE",workerHash=rolloutFiles.workerHash,commonHash=rolloutFiles.commonHash})
+   else reply(id,m,{status="WAIT",detail="Worker update pending"})end
+   return
+  end
+  if rolloutFiles then
+   local all=true
+   for _,wid in ipairs(S.ids)do local r=S.reports[wid];if not seen[wid]or os.clock()-seen[wid]>15 or not r or r.capDepot~=1 or r.capRecall~=1 then all=false;break end end
+   if all then S.rollout=false;rolloutFiles=nil;save();print("All workers updated")end
+  end
   if not S.active then reply(id,m,{status="PAUSE"});return end
   if j then
    if m.task and m.task~=j.task then reply(id,m,{status="ERROR",detail="Task mismatch"});return end
@@ -482,9 +587,18 @@ local function handle(id,m)
   return
  end
  assert(j and m.task==j.task,"No matching active task")
+ if m.kind=="recall_parked"then
+  assert(m.capRecall==1 and C.eq(m.pos,S.parks[id]),"Recall requires exact assigned park")
+  assert(not (S.flight and S.flight.id==id)and not (S.depotFlights or {})[id],"Recall flight still reserved")
+  assert(C.integer(m.cursor)and m.cursor>=0 and m.cursor<=#tasks[j.task].points,"Invalid recall cursor")
+  -- Idempotent after a lost final ACK. No task cursor, stock, or lease is discarded.
+  if S.drain then j.recalled=true;save();finishRecall()end
+  reply(id,m,{status="OK"});return
+ end
  if m.kind=="finish"and S.done[j.task]then reply(id,m,{status="OK"});return end
  if not S.active then reply(id,m,{status="PAUSE"});return end
  if m.kind=="stage"then
+  if S.drain and m.capRecall==1 and C.eq(m.pos,S.parks[id])then reply(id,m,{status="WAIT",detail="Recall to park"});return end
   assert(j.phase=="PREP"or j.phase=="FILL"or j.phase=="READY","Wrong loading stage")
   local d=S.docks[j.dock]
   assert(S.leases[j.dock]==id,"Dock not owned")
@@ -501,15 +615,28 @@ local function handle(id,m)
   j.phase="LOADED";save();reply(id,m,{status="OK"});return
  elseif m.kind=="flight"then
   assert(allowedFlight(id,j,m.target),"Destination not in assigned task/dock/park")
+  if m.route=="depot"then requestDepot(id,j,m);return end
+  assert(not (S.depotFlights or {})[id],"Finish local flight first")
   if S.flight then
    if S.flight.id==id and S.flight.nonce==m.nonce and C.eq(S.flight.target,m.target)then reply(id,m,{status="OK"});return end
    reply(id,m,{status="WAIT",detail="Air lane reserved"});return
   end
-  S.flight={id=id,nonce=m.nonce,target=m.target};save();reply(id,m,{status="OK"});return
+  local candidate={id=id,nonce=m.nonce,target=m.target,from=m.pos}
+  for _,f in pairs(S.depotFlights or {})do
+   if globalConflicts(f.row,candidate)then reply(id,m,{status="WAIT",detail="Depot row crossing reserved"});return end
+  end
+  S.flight=candidate;save();reply(id,m,{status="OK"});return
  elseif m.kind=="flight_done"then
   if S.lastFlight and S.lastFlight[id]==m.nonce then reply(id,m,{status="OK"});return end
-  assert(S.flight and S.flight.id==id and S.flight.nonce==m.nonce and C.eq(m.pos,S.flight.target),"Flight not confirmed at target")
-  S.flight=nil;S.lastFlight=S.lastFlight or {};S.lastFlight[id]=m.nonce;save();reply(id,m,{status="OK"});return
+  if m.route=="depot"then
+   local f=(S.depotFlights or {})[id]
+   assert(f and f.nonce==m.nonce and C.eq(m.pos,f.target),"Local flight not confirmed at target")
+   S.depotFlights[id]=nil
+  else
+   assert(S.flight and S.flight.id==id and S.flight.nonce==m.nonce and C.eq(m.pos,S.flight.target),"Flight not confirmed at target")
+   S.flight=nil
+  end
+  S.lastFlight=S.lastFlight or {};S.lastFlight[id]=m.nonce;save();reply(id,m,{status="OK"});return
  elseif m.kind=="departed"then
   if j.phase=="BUILD"then reply(id,m,{status="OK"});return end
   local b=tasks[j.task].points[1]
@@ -519,13 +646,13 @@ local function handle(id,m)
  elseif m.kind=="return"then
   assert(j.phase=="BUILD"or j.phase=="RETURN","Wrong return stage")
   assert(m.cursor==#tasks[j.task].points,"Task not fully checkpointed")
-  if j.phase=="BUILD"then local d=freeDock();if not d then reply(id,m,{status="WAIT",detail="Waiting for free return dock"});return end
+  if j.phase=="BUILD"then local d=freeDock(id,j.depotCruise~=nil);if not d then reply(id,m,{status="WAIT",detail="Waiting for free return dock"});return end
    S.leases[d]=id;j.dock=d;j.phase="RETURN";save()end
   reply(id,m,{status="OK",dock=j.dock,dockPos=S.docks[j.dock].pos});return
  elseif m.kind=="finish"then
   assert(j.phase=="RETURN"and m.cursor==#tasks[j.task].points and C.eq(m.pos,S.parks[id]),"Not completed at park")
   assert(S.leases[j.dock]==id,"Return dock lease lost")
-  S.leases[j.dock]=nil;S.jobs[id]=nil;S.done[j.task]=true;S.lastDone=S.lastDone or {};S.lastDone[id]=j.task;if S.drain and not next(S.jobs)then S.active=false;S.drain=nil end;save();advanceWindow();reply(id,m,{status="OK"});return
+  S.leases[j.dock]=nil;S.jobs[id]=nil;S.done[j.task]=true;S.lastDone=S.lastDone or {};S.lastDone[id]=j.task;save();finishRecall();advanceWindow();reply(id,m,{status="OK"});return
  end
  reply(id,m,{status="ERROR",detail="Unknown request"})
 end
@@ -547,7 +674,7 @@ local function draw(t)
  local done=doneCount()
  for id,j in pairs(S.jobs)do local r=S.reports[id];if r then done=done+math.min(#tasks[j.task].points,r.cursor or 0)end end
  row(3,("%d / %d blocks | %d workers"):format(done,P and P.total or 0,#S.ids),colors.lime)
- local win=windows and windows[S.window or 1];row(4,"Region "..tostring(win or "-").." | 5x5 max")
+ local win=windows and windows[S.window or 1];row(4,"Region "..tostring(win or "-")..(depot and (" | Depot Y"..depot.level)or" | 5x5 max"))
  if win then local a,b=win:match("^(-?%d+):(-?%d+)$");a,b=tonumber(a),tonumber(b);row(5,("Chunks X%d..%d Z%d..%d"):format(a*5,a*5+4,b*5,b*5+4),colors.yellow)else row(5,"")end
  local per=math.max(1,h-8)
  page=math.max(1,math.min(page,math.ceil(#S.ids/per)))
@@ -566,10 +693,10 @@ local function start()
   local r=S.reports[id]or {}
   if (S.place.repair and r.capRepair~=1)or(P.version=="USB2"and r.capPlan~=2)then local reason="Update worker "..id.." before starting";print(reason);return false,reason end
  end
- S.drain=nil;S.active=true;save();return true,"Started"
+ S.drain=nil;for _,j in pairs(S.jobs)do j.recalled=nil end;S.active=true;save();return true,"Started"
 end
 local function depot()
- S.drain=true;if not next(S.jobs)then S.active=false;S.drain=nil else S.active=true end;save()
+ S.drain=true;S.active=true;save();finishRecall()
 end
 local function remoteStatus()
  local done=doneCount()
@@ -578,9 +705,9 @@ local function remoteStatus()
   local r=S.reports[id]or {};local j=S.jobs[id]
   local fresh=seen[id]and os.clock()-seen[id]<15
   if fresh then online=online+1 end
-  if fresh and C.eq(r.pos,S.parks[id])and not j then parked=parked+1 end
+  if fresh and C.eq(r.pos,S.parks[id])and (not j or j.recalled)then parked=parked+1 end
   if j then
-   working=working+1
+   if not j.recalled then working=working+1 end
    local task=tasks and tasks[j.task];if task and r then done=done+math.min(#task.points,math.max(0,tonumber(r.cursor)or 0))end
   end
   list[#list+1]={id=id,status=fresh and tostring(r.status or "READY"):sub(1,35)or"OFFLINE",phase=j and j.phase or nil}
@@ -608,7 +735,7 @@ remoteRequest=function(id,m)
    -- Keep existing host authorisation checks; repeated start is not a new task.
    ok,detail=start()
   elseif m.command=="PAUSE"then S.active=false;detail="Paused";save()
-  else depot();detail= S.drain and "Depot queued: finish current tasks"or"Fleet idle; depot complete" end
+  else depot();detail= S.drain and "Depot queued: checkpoint and park"or"Fleet idle; depot complete" end
   S.remoteLast={req=m.req,ok=not not ok,detail=detail};save()
  end
  local v=remoteStatus();v.ok=not not ok;v.detail=detail;reply(id,m,v)
@@ -622,7 +749,7 @@ local function chatCommand(player,message)
    idle();assert(P and not S.confirmed,"Select an unconfirmed project")
    local p=C.xyz(args[3],args[4],args[5]);p.rot=assert(C.integer(args[6]or 0));p.mirror=args[7]=="mirror";p.repair=S.repairMode or false
    assert(p.rot==0 or p.rot==90 or p.rot==180 or p.rot==270,"Invalid rotation")
-   cruise=checkPlacement(p);tasks,windows=C.plan(P,p);S.place=p;save();print("Placement set by "..player)
+   cruise=checkPlacement(p);tasks,windows=C.plan(P,p);S.place=p;configureDepot();save();print("Placement set by "..player)
   elseif args[2]=="pause"then S.active=false;save()
   elseif args[2]=="depot"then depot()
   elseif args[2]=="confirm"then

@@ -1,20 +1,20 @@
--- Universal Schematic Builder worker v0.1
+-- Universal Schematic Builder worker v0.3 | Short depot routes
 local C=dofile("usb_common.lua")
 assert(turtle,"Run on a Turtle")
 local A={...};local base="usb_worker_state";local S=C.load(base)
 local my=os.getComputerID()
 local P
 local function save()C.save(base,S)end
-local req=0
+local req=0;local recallRequested=false
 local function rpc(kind,extra,host)
  req=req+1;local token=tostring(my)..":"..tostring(os.epoch and os.epoch("utc")or os.clock())..":"..req
- local m={kind=kind,req=token,pos=P,capRepair=1,capPlan=2,status=S and S.status or "SETUP",task=S and S.job and S.job.task,fuel=turtle.getFuelLevel(),limit=turtle.getFuelLimit(),cursor=S and S.cursor or 0}
+ local m={kind=kind,req=token,pos=P,capRepair=1,capPlan=2,capDepot=1,capRecall=1,status=S and S.status or "SETUP",task=S and S.job and S.job.task,fuel=turtle.getFuelLevel(),limit=turtle.getFuelLimit(),cursor=S and S.cursor or 0}
  for k,v in pairs(extra or {})do m[k]=v end
  rednet.send(host or S.host,m,C.proto)
  local untilAt=os.clock()+4
  repeat
   local id,r=rednet.receive(C.proto,math.max(.05,untilAt-os.clock()))
-  if id==(host or S.host)and type(r)=="table"and r.kind=="reply"and r.req==token then return r end
+  if id==(host or S.host)and type(r)=="table"and r.kind=="reply"and r.req==token then recallRequested=r.recall==true;return r end
  until os.clock()>=untilAt
  return {status="WAIT",detail="Host not responding"}
 end
@@ -52,6 +52,7 @@ end
 local function waitRpc(k,extra)
  while true do
   local r=rpc(k,extra)
+   if recallRequested and ((k=="stage"and C.eq(P,S.park))or(k=="return"and r.status~="OK"))then return {status="RECALL"}end
   if r.status=="OK"or r.status=="GO"or r.status=="FINISHED"then return r end
   if r.status=="ERROR"then set("BLOCKED: "..tostring(r.detail));sleep(2)
   else set((r.status=="PAUSE"and "PAUSED by host"or tostring(r.detail or r.status)));sleep(1)end
@@ -119,22 +120,22 @@ local function horiz(x,z)
  while P.x~=x do local d=P.x<x and 2 or 4;face(d);motion(turtle.forward,"X");P.x=P.x+dirs[d].x end
  while P.z~=z do local d=P.z<z and 3 or 1;face(d);motion(turtle.forward,"Z");P.z=P.z+dirs[d].z end
 end
-local function travel(target)
+local function travel(target,depotLevel)
  if not S.travel and C.eq(P,target)then return end
  if not S.travel then
-  S.token=S.token+1;S.travel={target=target,nonce=S.token};save()
+  S.token=S.token+1;S.travel={target=target,nonce=S.token,route=depotLevel and "depot"or nil,level=depotLevel};save()
  else assert(C.eq(S.travel.target,target),"Interrupted flight destination differs")end
  local nonce=S.travel.nonce
  -- If a previous completion acknowledgement was lost, retry completion
  -- before requesting a fresh flight. Host will acknowledge the same nonce.
  gpscheck()
- if C.eq(P,target)and S.travel.arrived then waitRpc("flight_done",{nonce=nonce});S.travel=nil;save();return end
- waitRpc("flight",{nonce=nonce,target=target})
- set("FLYING to "..C.pos(target))
+ if C.eq(P,target)and S.travel.arrived then waitRpc("flight_done",{nonce=nonce,route=S.travel.route});S.travel=nil;save();return end
+ waitRpc("flight",{nonce=nonce,target=target,route=S.travel.route})
+ set((S.travel.route=="depot"and"DEPOT FLIGHT to "or"FLYING to ")..C.pos(target))
  undoProbe();gpscheck()
- vertical(S.job.cruise);if not heading then calibrate()end;horiz(target.x,target.z);vertical(target.y)
+ vertical(S.travel.level or S.job.cruise);if not heading then calibrate()end;horiz(target.x,target.z);vertical(target.y)
  gpscheck();assert(C.eq(P,target),"Flight GPS mismatch");S.travel.arrived=true;save()
- waitRpc("flight_done",{nonce=nonce});S.travel=nil;save()
+ waitRpc("flight_done",{nonce=nonce,route=S.travel.route});S.travel=nil;save()
 end
 local function pickupExpected(j)
  local need={};for _,w in ipairs(j.slots)do need[w.key]=(need[w.key]or 0)+w.count end
@@ -287,27 +288,58 @@ local function update(r)
  fs.delete("usb_worker.lua.bak");fs.delete("usb_common.lua.bak")
  rpc("updated",{status="INSTALLED"});os.reboot()
 end
+-- Park independently of unfinished work. A checkpoint keeps the original
+-- job, cargo, cursor and phase; no unacknowledged task/repair hole is discarded.
+local function maybeRecall(resume,level)
+ if not recallRequested or S.travel or next(S.openings or {})then return false end
+ S.recalled={resume=resume,level=level};S.phase="RECALL";save();return true
+end
+local function recallStep()
+ if S.phase=="RECALL"then
+  assert(S.recalled and not next(S.openings or {}),"Cannot recall with an open repair column")
+  set("RETURNING TO DEPOT")
+  travel(S.park,S.recalled.level)
+  S.phase="RECALLED";save()
+ end
+ assert(S.phase=="RECALLED"and S.recalled,"Missing recall checkpoint")
+ gpscheck();assert(C.eq(P,S.park),"Not at assigned park")
+ set("PARKED / SAVED")
+ waitRpc("recall_parked")
+ while true do
+  local r=rpc("poll")
+  if r.status=="GO"and not r.recall then
+   S.phase=S.recalled.resume;S.recalled=nil;save();lastControl=os.clock();return
+  end
+  sleep(1)
+ end
+end
 local function runJob()
  local j=S.job
+ if S.phase=="RECALL"or S.phase=="RECALLED"then recallStep();return end
  if S.phase=="STAGE"then
-  waitRpc("stage");S.phase="TO_DOCK";save()
+  local r=waitRpc("stage");if r.status=="RECALL"then assert(maybeRecall("STAGE"));return end;S.phase="TO_DOCK";save()
  end
  if S.phase=="TO_DOCK"then
-  travel(j.dockPos);j.fuelAtDock=turtle.getFuelLevel()=="unlimited"and j.fuelBefore or turtle.getFuelLevel();S.phase="PICKUP";save()
+  if C.eq(P,S.park)and maybeRecall("TO_DOCK")then return end
+  travel(j.dockPos,j.depotCruise);j.fuelAtDock=turtle.getFuelLevel()=="unlimited"and j.fuelBefore or turtle.getFuelLevel();S.phase="PICKUP";save()
  end
  if S.phase=="PICKUP"then
-  gpscheck();assert(C.eq(P,j.dockPos),"Interrupted pickup not at dock");pickupExpected(j)
+  gpscheck();assert(C.eq(P,j.dockPos),"Interrupted pickup not at dock")
+  if empty()and maybeRecall("TO_DOCK",j.depotCruise)then return end
+  pickupExpected(j)
   waitRpc("loaded");S.phase="REFUEL";save()
  end
  if S.phase=="REFUEL"then
-  refuel(j);S.phase="FIRST";save()
+  refuel(j);S.phase="FIRST";save();if maybeRecall("FIRST",j.depotCruise)then return end
  end
  if S.phase=="FIRST"then
+  if not S.travel and (C.eq(P,S.park)or C.eq(P,j.dockPos))and maybeRecall("FIRST",C.eq(P,j.dockPos)and j.depotCruise or nil)then return end
   local b=j.points[1];travel(C.xyz(b.x,j.cruise-1,b.z))
   waitRpc("departed");S.phase="BUILD";save()
  end
  if S.phase=="BUILD"then
   while S.cursor<#j.points do
+   if maybeRecall("BUILD")then return end
    local b=j.points[S.cursor+1];local p=j.palette[b.k]
    gpscheck()
    if S.travel or P.x~=b.x or P.z~=b.z then
@@ -327,7 +359,7 @@ local function runJob()
   S.phase="RETURN_REQUEST";save()
  end
  if S.phase=="RETURN_REQUEST"then
-  local r=waitRpc("return");j.returnPos=r.dockPos;S.phase="RETURN_DOCK";save()
+  local r=waitRpc("return");if r.status=="RECALL"then assert(maybeRecall("RETURN_REQUEST"));return end;j.returnPos=r.dockPos;S.phase="RETURN_DOCK";save()
  end
  if S.phase=="RETURN_DOCK"then
   travel(j.returnPos);S.phase="DUMP";save()
@@ -335,7 +367,7 @@ local function runJob()
  if S.phase=="DUMP"then
   gpscheck();assert(C.eq(P,j.returnPos),"Not at return dock");dump();assert(empty(),"Cargo remains");S.phase="PARK";save()
  end
- if S.phase=="PARK"then travel(S.park);S.phase="FINISH";save()end
+ if S.phase=="PARK"then travel(S.park,j.depotCruise);S.phase="FINISH";save()end
  if S.phase=="FINISH"then
   gpscheck();waitRpc("finish");S.job=nil;S.cursor=0;S.phase="IDLE";S.status="READY";save()
  end
@@ -344,7 +376,7 @@ while true do
  local ok,e=pcall(function()
   gpscheck()
   if S.job then
-   if S.phase~="FINISH"then control(true)end;runJob()
+   if S.phase~="FINISH"and S.phase~="RECALLED"then control(true)end;runJob()
   else
    assert(C.eq(P,S.park),"Idle Turtle not at assigned park")
    assert(empty(),"Idle Turtle inventory must be empty")
