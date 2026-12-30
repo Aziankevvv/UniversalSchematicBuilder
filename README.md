@@ -399,3 +399,7 @@ usb_host run
 ```
 
 Parked **idle** workers update centrally; older assigned workers still follow their installed code until they finish their current job. For an individual old worker that cannot finish or return, stop its program normally, then use `wget run https://raw.githubusercontent.com/Aziankevvv/UniversalSchematicBuilder/main/usb_worker_recall_update.lua` followed by `usb_worker auto`. That installer preserves the current job and position checkpoint and refuses an unknown worker version or an interrupted central update. Never delete worker state or manually move a leased Turtle. The host must also run the recall version.
+
+### Repairing an old loading route
+
+For a parked worker with an old saved loading job and no depot Y, install the route update on the host and that worker. The worker refreshes the dock reservation before moving. Staged materials remain in storage, and the task and cursor are preserved. If the assigned row is busy, the worker waits at its park; no high detour is used.

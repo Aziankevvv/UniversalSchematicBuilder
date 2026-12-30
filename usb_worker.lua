@@ -33,7 +33,7 @@ end
 
 local function rpc(kind,extra,host)
  req=req+1;local token=tostring(my)..":"..tostring(os.epoch and os.epoch("utc")or os.clock())..":"..req
- local m={kind=kind,req=token,pos=P,capRepair=1,capPlan=2,capDepot=1,capRecall=1,capRedirect=1,capVoid=1,capGroup=1,capNav=1,capSkip=1,status=S and S.status or "SETUP",task=S and S.job and S.job.task,fuel=turtle.getFuelLevel(),limit=turtle.getFuelLimit(),cursor=S and S.cursor or 0}
+ local m={kind=kind,req=token,pos=P,capRepair=1,capPlan=2,capDepot=1,capRecall=1,capRedirect=1,capVoid=1,capGroup=1,capNav=1,capSkip=1,capRoute=1,status=S and S.status or "SETUP",task=S and S.job and S.job.task,fuel=turtle.getFuelLevel(),limit=turtle.getFuelLimit(),cursor=S and S.cursor or 0}
  for k,v in pairs(extra or {})do m[k]=v end
  rednet.send(host or S.host,m,C.proto)
  local untilAt=os.clock()+4
@@ -624,16 +624,17 @@ local function runJob()
    S.job=nil;S.cursor=0;S.phase="IDLE";S.status="READY";save();return false
   end
   if r.slots and r.amounts then j.slots=r.slots;j.amounts=r.amounts end
+  if r.dock and r.dockPos then j.dock=r.dock;j.dockPos=r.dockPos;j.depotCruise=r.depotCruise end
   j.skipVersion=ignoredVersion;save();return true
  end
  if S.phase=="STAGE"then
-  local r=waitRpc("stage");if r.status=="RECALL"then assert(maybeRecall("STAGE"));return end
+  local r=waitRpc("stage",{routeRepair=not j.depotCruise and C.eq(P,S.park)and S.cursor==0 and empty()});if r.status=="RECALL"then assert(maybeRecall("STAGE"));return end
   if not applyStage(r)then return end;S.phase="TO_DOCK";save()
  end
  if S.phase=="TO_DOCK"then
   if C.eq(P,S.park)and maybeRecall("TO_DOCK")then return end
-  if not S.travel and C.eq(P,S.park)and skipSupported and j.skipVersion~=ignoredVersion then
-   local r=waitRpc("stage");if r.status=="RECALL"then assert(maybeRecall("TO_DOCK"));return end
+  if not S.travel and C.eq(P,S.park)and (not j.depotCruise or skipSupported and j.skipVersion~=ignoredVersion)then
+   local r=waitRpc("stage",{routeRepair=not j.depotCruise and S.cursor==0 and empty()});if r.status=="RECALL"then assert(maybeRecall("TO_DOCK"));return end
    if not applyStage(r)then return end
   end
   travel(j.dockPos,j.depotCruise);j.fuelAtDock=turtle.getFuelLevel()=="unlimited"and j.fuelBefore or turtle.getFuelLevel();S.phase="PICKUP";save()

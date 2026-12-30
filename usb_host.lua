@@ -968,6 +968,17 @@ local function handle(id,m)
   assert(j.phase=="PREP"or j.phase=="FILL"or j.phase=="READY","Wrong loading stage")
   local d=S.docks[j.dock]
   assert(S.leases[j.dock]==id,"Dock not owned")
+  if m.capRoute==1 and m.routeRepair and not j.depotCruise and depot then
+   assert(C.eq(m.pos,S.parks[id])and m.cursor==0,"Legacy route repair requires own park before loading")
+   assert(not airFor(id)and not (S.depotFlights or {})[id]and not (S.localProbes or {})[id]and not (S.wave and (S.wave.spread or {})[id]),"Flight still reserved")
+   local wanted=assert(depot.docks[depot.rows[id]],"Missing depot row")
+   if wanted~=j.dock then
+    if S.leases[wanted] then reply(id,m,{status="WAIT",detail="Waiting for own depot row"});return end
+    if not archive(d)then reply(id,m,{status="WAIT",detail="Returning legacy staged cargo"});return end
+    scans[d.name]=nil;S.leases[j.dock]=nil;S.leases[wanted]=id;j.dock=wanted;d=S.docks[wanted];j.phase="PREP"
+   end
+   j.depotCruise=depot.level;save()
+  end
   local slots,amounts,changed=filteredManifest(j)
   if changed then
    if m.capSkip~=1 then reply(id,m,{status="WAIT",detail="Update worker for ignored material"});return end
@@ -990,7 +1001,7 @@ local function handle(id,m)
    if not ok then reply(id,m,{status="WAIT",detail=why});return end
    j.phase="READY";save()
   end
-  reply(id,m,{status="OK",slots=j.slots,amounts=j.amounts});return
+  reply(id,m,{status="OK",slots=j.slots,amounts=j.amounts,dock=j.dock,dockPos=d.pos,depotCruise=j.depotCruise});return
  elseif m.kind=="loaded"then
   assert(j.phase=="READY"or j.phase=="LOADED","Wrong pickup phase")
   assert(C.eq(m.pos,S.docks[j.dock].pos)and not next(stageList(S.docks[j.dock])),"Pickup not physically empty")
