@@ -14,7 +14,7 @@ if staging then
 end
 assert(fs.exists("startup.lua")and fs.exists("usb_startup.lua")and C.bytes("startup.lua")==C.bytes("usb_startup.lua"),"USB startup recovery is not active; no files changed")
 assert(not fs.exists("usb_update_pending"),"Interrupted central update; reboot first")
-local versions={{35475,514455846},{25902,1845322052},{19870,1043434982},{19846,644869550},{18715,835382876}}
+local versions={{35475,514455846},{25902,1845322052},{19870,1043434982},{19846,644869550},{18715,835382876},{16691,872912332}}
 local commonOldLen,commonOldHash=10728,1995838780
 local newWorkerLen,newWorkerHash=37161,1141337211
 local newCommonLen,newCommonHash=12898,1107353697

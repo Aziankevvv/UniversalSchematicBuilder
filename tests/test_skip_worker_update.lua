@@ -40,4 +40,15 @@ state.job={task=8};run()
 assert(files["usb_worker.lua"]==newW and files["usb_common.lua"]==newC)
 assert(state.phase=="STAGE"and state.cursor==0 and state.job.task==8 and files["usb_worker_state.a"]=="state a"and files["usb_worker_state.b"]=="state b"and not files["usb_update_pending"],"STAGE checkpoint changed")
 run()
+-- Exact v0.1 repair-capable release was still installed on a parked STAGE worker.
+local f=io.open("before/legacy_worker.lua","rb")
+if not f then f=assert(io.popen("git show 6b074c898f90edbe39d3856e844acccae2a8001c:usb_worker.lua","r"))end
+local v01=f:read("*a");f:close()
+v01=v01:gsub("\r\n","\n")
+assert(#v01==16691 and hash(v01)==872912332)
+files["usb_worker.lua"],files["usb_common.lua"]=v01,oldC
+run()
+assert(files["usb_worker.lua"]==newW and files["usb_common.lua"]==newC and state.phase=="STAGE"and state.job.task==8 and state.cursor==0)
+assert(files["usb_worker_state.a"]=="state a"and files["usb_worker_state.b"]=="state b"and not files["usb_update_pending"])
+run()
 print("PASS: parked idle/recall/stage guards, zero cursor and empty STAGE cargo, preserved task and checkpoint, corrupt download rollback, idempotent")
