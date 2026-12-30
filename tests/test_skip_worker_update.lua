@@ -8,8 +8,8 @@ local oldW,oldC=previous("usb_worker.lua"),previous("usb_common.lua")
 local newW,newC=read("usb_worker.lua"),read("usb_common.lua")
 local files={["usb_worker.lua"]=oldW,["usb_common.lua"]=oldC,["startup.lua"]="startup",["usb_startup.lua"]="startup",["usb_worker_state.a"]="state a",["usb_worker_state.b"]="state b"}
 local state={phase="BUILD",park={x=10,y=20,z=30},job={task=8},cursor=17}
-local pos={x=10,y=20,z=30};local bad=false
-local E=setmetatable({},{__index=_G});E._G=E;E.turtle={};E.print=function()end
+local pos={x=10,y=20,z=30};local bad=false;local cargo=0
+local E=setmetatable({},{__index=_G});E._G=E;E.turtle={getItemCount=function(i)return i==1 and cargo or 0 end};E.print=function()end
 E.fs={exists=function(n)return files[n]~=nil end,isDir=function()return false end,getSize=function(n)return #files[n]end,getFreeSpace=function()return 1000000 end,
 move=function(a,b)assert(files[a]and not files[b]);files[b]=files[a];files[a]=nil end,delete=function(n)files[n]=nil end}
 E.dofile=function(n)
@@ -27,4 +27,17 @@ pos.y=20;state.openings={["22"]=true};assert(not pcall(run),"Open repair accepte
 state.openings=nil;bad=true;assert(not pcall(run)and files["usb_worker.lua"]==oldW and files["usb_common.lua"]==oldC,"Corrupt download changed programs")
 bad=false;run();assert(files["usb_worker.lua"]==newW and files["usb_common.lua"]==newC)
 assert(files["usb_worker_state.a"]=="state a"and files["usb_worker_state.b"]=="state b"and state.cursor==17 and state.job.task==8 and not files["usb_update_pending"],"Worker checkpoint changed")
-run();print("PASS: optional manual updater refuses active/wrong-position/open repair, checks both files, retains parked job/cursor and is idempotent")
+run()
+-- Old worker stuck waiting for ignored blocks before loading.
+files["usb_worker.lua"],files["usb_common.lua"]=oldW,oldC
+state.phase="STAGE";state.cursor=17
+assert(not pcall(run),"STAGE with nonzero cursor accepted")
+state.cursor=0;pos.y=21;assert(not pcall(run),"STAGE away from park accepted")
+pos.y=20;cargo=1;assert(not pcall(run),"STAGE with cargo accepted")
+cargo=0;state.travel={};assert(not pcall(run),"STAGE with active travel accepted")
+state.travel=nil;state.job=nil;assert(not pcall(run),"STAGE without saved job accepted")
+state.job={task=8};run()
+assert(files["usb_worker.lua"]==newW and files["usb_common.lua"]==newC)
+assert(state.phase=="STAGE"and state.cursor==0 and state.job.task==8 and files["usb_worker_state.a"]=="state a"and files["usb_worker_state.b"]=="state b"and not files["usb_update_pending"],"STAGE checkpoint changed")
+run()
+print("PASS: parked idle/recall/stage guards, zero cursor and empty STAGE cargo, preserved task and checkpoint, corrupt download rollback, idempotent")

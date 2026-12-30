@@ -1,13 +1,17 @@
--- Optional manual upgrade for one idle or safely recalled parked Turtle.
+-- Optional manual upgrade for one idle, pre-loading or safely recalled parked Turtle.
 -- Never clears a task, inventory, repair journal, GPS, or startup checkpoint.
 -- Central rollout is preferred for idle workers.
 assert(turtle,"Run on one parked Turtle, not the host")
 assert(fs.exists("usb_common.lua"),"Builder not installed")
 local C=dofile("usb_common.lua")
 local state=assert(C.load("usb_worker_state"),"Worker setup missing")
-assert(state.phase=="IDLE"and not state.job or state.phase=="RECALLED"and state.job,"Wait for exact assigned park and saved task before updating")
+local staging=state.phase=="STAGE"and type(state.job)=="table"and state.cursor==0
+assert(state.phase=="IDLE"and not state.job or state.phase=="RECALLED"and state.job or staging,"Wait for exact assigned park and saved task before updating")
 assert(not state.travel and not state.probe and not state.localProbe and not state.groupProbe and not next(state.openings or {}),"Flight or repair journal still active")
 assert(C.eq(C.gps(),state.park),"Not at assigned park; no files changed")
+if staging then
+ for slot=1,16 do assert(turtle.getItemCount(slot)==0,"STAGE cargo must be empty; no files changed")end
+end
 assert(fs.exists("startup.lua")and fs.exists("usb_startup.lua")and C.bytes("startup.lua")==C.bytes("usb_startup.lua"),"USB startup recovery is not active; no files changed")
 assert(not fs.exists("usb_update_pending"),"Interrupted central update; reboot first")
 local versions={{35475,514455846},{25902,1845322052},{19870,1043434982},{19846,644869550},{18715,835382876}}
@@ -21,7 +25,8 @@ for _,v in ipairs(versions)do if matches("usb_worker.lua",v[1],v[2])then valid=t
 assert(valid and (matches("usb_common.lua",commonOldLen,commonOldHash)or matches("usb_common.lua",newCommonLen,newCommonHash)),"Unexpected release; no files changed")
 for _,p in ipairs({"usb_worker.lua","usb_common.lua"})do assert(not fs.exists(p..".new")and not fs.exists(p..".bak"),"Existing update staging/backup; reboot first")end
 local free=fs.getFreeSpace("/");assert(free=="unlimited"or free>=newWorkerLen+newCommonLen+1024,"Insufficient disk space")
-local w=C.fetch(C.URL.."usb_worker.lua");local c=C.fetch(C.URL.."usb_common.lua")
+local release="https://raw.githubusercontent.com/Aziankevvv/UniversalSchematicBuilder/55586ed2b7010076f8866932dbdc3ec7df92199d/"
+local w=C.fetch(release.."usb_worker.lua");local c=C.fetch(release.."usb_common.lua")
 assert(#w==newWorkerLen and C.hash(w)==newWorkerHash and load(w,"@usb_worker.lua","t",_ENV),"Worker download mismatch")
 assert(#c==newCommonLen and C.hash(c)==newCommonHash and load(c,"@usb_common.lua","t",_ENV),"Common download mismatch")
 C.writeBytes("usb_worker.lua.new",w);C.writeBytes("usb_common.lua.new",c)
