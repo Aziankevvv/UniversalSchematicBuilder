@@ -283,3 +283,28 @@ The updater checks file bytes and Lua syntax, updates registered parked workers,
 `tests/test_fleet.lua` exercises the real host and worker entry points in a physical mock world: exact placements, transfer verification, task/flight leases, two workers/two docks and 64 workers/16 docks, restarts during calibration, pickup, placement and host flight. The example pavilion is built exactly with two workers; the 64-worker test covers 64 separate strips. `tests/test_import.lua` compares the GZIP/NBT importer to the independent Python converter and validates rotation/material limits, including a separate optional Eclipse Luna file. Live Minecraft testing is still necessary.
 
 Primary API references: [Schematica Alpha format](https://github.com/Lunatrius/Schematica/blob/master/src/main/java/com/github/lunatrius/schematica/world/schematic/SchematicAlpha.java), [Plethora 1.12.2](https://github.com/SquidDev-CC/plethora/tree/v1.12.2-1.2.3), [Computronics Chat Box source](https://github.com/Vexatos/Computronics/blob/master/src/main/java/pl/asie/computronics/tile/TileChatBox.java).
+
+### Independent Pocket remote (optional)
+
+An Advanced Ender Pocket Computer can control the host while a separate Neural Interface continues to display the hologram. Use distinct computer IDs, for example Pocket **2065** and Neural Interface **2066**.
+
+If upgrading an existing Universal Schematic Builder host, press **Q** on its dashboard to pause and exit, then run:
+
+```text
+wget run https://raw.githubusercontent.com/Aziankevvv/UniversalSchematicBuilder/main/usb_remote_update.lua
+usb_host remote 2065
+usb_host run
+```
+
+This updater verifies the previous release, retains a copy of the old host program, and leaves projects, checkpointed jobs, source inventories, worker programs, and the preview ID unchanged. On a fresh installation with the latest host, skip the updater. Use the actual ID of your Pocket, not the example.
+
+On the Pocket Computer:
+
+```text
+wget https://raw.githubusercontent.com/Aziankevvv/UniversalSchematicBuilder/main/usb_remote.lua
+usb_remote 2000
+```
+
+Replace 2000 with the construction host's actual ID. Afterwards `usb_remote` remembers the host. The display refreshes every second, with progress, worker status, loading dock usage, and the current region. Click the buttons or use **S** (start/resume), **P** (pause), **D** (depot), **N** (next worker page), **Q** (exit the remote only).
+
+DEPOT drains assigned jobs and returns workers to their parks before pausing; it does not immediately abandon an unfinished task, particularly a repair opening. Start retains the host's confirmed-placement and online-worker checks. A command acknowledgement confirms acceptance, not physical completion. A lost acknowledgement is not automatically retried. Remote authorization is stored independently from the preview; use `usb_host remote off` while paused to revoke it. ComputerCraft Rednet ID filtering is not cryptographic authentication; operate on a trusted network.

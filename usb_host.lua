@@ -1,4 +1,4 @@
--- Universal Schematic Builder host v0.1
+-- Universal Schematic Builder host v0.2 | Independent Pocket remote
 local C=dofile("usb_common.lua")
 local A={...};local base="usb_host_state"
 local S=C.load(base);local function save()C.save(base,S)end
@@ -184,7 +184,7 @@ local function help()
  print("usb_host plan | confirm | run | positions | status")
  print("usb_host parkauto (before worker registration)")
  print("usb_host store PERIPHERAL | condenser PERIPHERAL ITEM@META")
- print("usb_host preview ID | chatowner NAME | updateworkers | autoalign on|off")
+ print("usb_host preview ID | remote ID|off | chatowner NAME | updateworkers | autoalign on|off")
 end
 if cmd=="help"then help();return end
 assert(S,"Run usb_host setup first")
@@ -229,7 +229,15 @@ end
 if cmd=="positions"then for _,id in ipairs(S.ids)do print(id.." => "..C.pos(S.parks[id]))end;return end
 if cmd=="status"then print("Project "..tostring(S.project).." active="..tostring(S.active).." confirmed="..tostring(S.confirmed));for _,id in ipairs(S.ids)do local r=S.reports[id]or {};print(id.." "..tostring(r.status or "NOT REGISTERED").." "..C.pos(r.pos))end;return end
 if cmd=="chatowner"then idle();assert(A[2]and A[2]:match("^[%w_]+$"),"Enter Minecraft username or off");S.chatowner=A[2]~="off"and A[2]or nil;save();return end
-if cmd=="preview"then idle();local id=assert(C.integer(A[2]));assert(not S.parks[id]and id~=os.getComputerID()and id>=0);S.preview=id;save();return end
+if cmd=="preview"then idle();local id=assert(C.integer(A[2]));assert(not S.parks[id]and id~=os.getComputerID()and id>=0 and id~=S.remoteID,"Invalid preview ID or already configured as remote");S.preview=id;save();return end
+if cmd=="remote"then
+ if not A[2]then print("Pocket remote: "..tostring(S.remoteID or "OFF").." | Preview: "..tostring(S.preview or "OFF"));return end
+ -- Command changes are permitted while paused, even if a checkpointed task remains.
+ assert(not S.active,"Pause the host before changing remote authorization")
+ local id=A[2]~="off"and assert(C.integer(A[2]),"Enter Pocket computer ID or off")or nil
+ assert(not id or(id>=0 and id<=2147483647 and id~=os.getComputerID()and id~=S.preview and not S.parks[id]),"Remote must be a separate computer, not a worker or preview")
+ S.remoteID=id;S.remoteLast=nil;save();print("Pocket remote: "..tostring(id or "OFF").." | Preview unchanged: "..tostring(S.preview or "OFF"));return
+end
 if cmd=="store"or cmd=="condenser"then
  idle();local n=assert(A[2]);for _,d in ipairs(S.docks)do assert(d.name~=n,"Already a dock")end
  C.list(n);local size=peripheral.call(n,"size")
@@ -439,9 +447,11 @@ local function view(m)
  end
  local w,h,l=C.dim(P,S.place.rot);return {status="VIEW",place=S.place,w=w,h=h,l=l,boxes=boxes,project=S.project,total=P.total}
 end
+local remoteRequest
 local function handle(id,m)
  if type(m)~="table"or not m.req then return end
  if id==S.preview and m.kind=="view"then reply(id,m,view(m));return end
+ if id==S.remoteID and (m.kind=="remote_view"or m.kind=="remote_cmd")then remoteRequest(id,m);return end
  if not worker(id)then return end
  seen[id]=os.clock()
  if m.pos then S.reports[id]={pos=m.pos,status=m.status or m.kind,fuel=m.fuel,cursor=m.cursor,capRepair=m.capRepair,capPlan=m.capPlan}end
@@ -522,7 +532,7 @@ end
 local function accept(id,m)
  if type(m)=="table"and m.kind=="finish"and S.lastDone and S.lastDone[id]==m.task and not S.jobs[id]then reply(id,m,{status="OK"});return end
  local ok,e=pcall(handle,id,m)
- if not ok and type(m)=="table"and m.req and worker(id)then reply(id,m,{status="ERROR",detail=tostring(e)})end
+ if not ok and type(m)=="table"and m.req and (worker(id)or id==S.remoteID)then reply(id,m,{status="ERROR",detail=tostring(e)})end
 end
 local page=1;local mon=peripheral.find("monitor")
 local function draw(t)
@@ -550,16 +560,58 @@ local function draw(t)
 end
 local function display()draw(term);if mon then pcall(draw,mon)end end
 local function start()
- if not(S.confirmed and not S.finished and tasks)then print("Select, place, confirm a project first");return end
+ if not(S.confirmed and not S.finished and tasks)then local reason="Select, place, confirm a project first";print(reason);return false,reason end
  for _,id in ipairs(S.ids)do
-  if not S.ready[id]or not seen[id]or os.clock()-seen[id]>15 then print("Wait for worker "..id);return end
+  if not S.ready[id]or not seen[id]or os.clock()-seen[id]>15 then local reason="Wait for worker "..id;print(reason);return false,reason end
   local r=S.reports[id]or {}
-  if (S.place.repair and r.capRepair~=1)or(P.version=="USB2"and r.capPlan~=2)then print("Update worker "..id.." before starting");return end
+  if (S.place.repair and r.capRepair~=1)or(P.version=="USB2"and r.capPlan~=2)then local reason="Update worker "..id.." before starting";print(reason);return false,reason end
  end
- S.drain=nil;S.active=true;save()
+ S.drain=nil;S.active=true;save();return true,"Started"
 end
 local function depot()
  S.drain=true;if not next(S.jobs)then S.active=false;S.drain=nil else S.active=true end;save()
+end
+local function remoteStatus()
+ local done=doneCount()
+ local list,online,working,docks,parked= {},0,0,0,0
+ for _,id in ipairs(S.ids)do
+  local r=S.reports[id]or {};local j=S.jobs[id]
+  local fresh=seen[id]and os.clock()-seen[id]<15
+  if fresh then online=online+1 end
+  if fresh and C.eq(r.pos,S.parks[id])and not j then parked=parked+1 end
+  if j then
+   working=working+1
+   local task=tasks and tasks[j.task];if task and r then done=done+math.min(#task.points,math.max(0,tonumber(r.cursor)or 0))end
+  end
+  list[#list+1]={id=id,status=fresh and tostring(r.status or "READY"):sub(1,35)or"OFFLINE",phase=j and j.phase or nil}
+ end
+ for _ in pairs(S.leases)do docks=docks+1 end
+ local win=windows and windows[S.window or 1];local cx,cz=win and win:match("^(-?%d+):(-?%d+)$")
+ -- Multiple captures must be assigned explicitly (Lua and/or returns a single value).
+ if win then cx,cz=win:match("^(-?%d+):(-?%d+)$")end
+ return {status="REMOTE",project=S.project or "NO PROJECT",mode=S.finished and "DELIVERED"or S.drain and S.active and "DEPOT / DRAIN"or S.active and "RUNNING"or"PAUSED",confirmed=S.confirmed,
+  total=P and P.total or 0,done=done,workers=#S.ids,online=online,working=working,parked=parked,
+  docks=docks,dockTotal=#S.docks,region=S.window or 0,regions=windows and #windows or 0,
+  cx=cx and tonumber(cx)*5 or nil,cz=cz and tonumber(cz)*5 or nil,list=list,preview=S.preview}
+end
+remoteRequest=function(id,m)
+ if type(m.req)~="string"or #m.req>96 or #m.req<1 then return end
+ if m.kind=="remote_view"then reply(id,m,remoteStatus());return end
+ if m.command~="START"and m.command~="PAUSE"and m.command~="DEPOT"then
+  local v=remoteStatus();v.ok=false;v.detail="Unknown remote command";reply(id,m,v);return
+ end
+ local ok,detail=true,""
+ if S.remoteLast and S.remoteLast.req==m.req then
+  ok,detail=S.remoteLast.ok,S.remoteLast.detail
+ else
+  if m.command=="START"then
+   -- Keep existing host authorisation checks; repeated start is not a new task.
+   ok,detail=start()
+  elseif m.command=="PAUSE"then S.active=false;detail="Paused";save()
+  else depot();detail= S.drain and "Depot queued: finish current tasks"or"Fleet idle; depot complete" end
+  S.remoteLast={req=m.req,ok=not not ok,detail=detail};save()
+ end
+ local v=remoteStatus();v.ok=not not ok;v.detail=detail;reply(id,m,v)
 end
 local function chatCommand(player,message)
  if not S.chatowner or type(player)~="string"or player:lower()~=S.chatowner:lower()or type(message)~="string"then return end
