@@ -12,7 +12,7 @@ local function item(n,m,q)return {name=n,damage=m,count=q}end
 local function match(a,b)return a and b and a.name==b.name and a.damage==b.damage end
 local now=0;local host,hostEnv;local hostID=42
 local sawLegacy,sawMigrated=false,false
-local recall=arg and (arg[1]=="recall"or arg[1]=="busy");local busy=arg and arg[1]=="busy"
+local recall=arg and (arg[1]=="recall"or arg[1]=="busy"or arg[1]=="regroup");local busy=arg and arg[1]=="busy";local regroup=arg and arg[1]=="regroup"
 local world,occupancy,turtles,docks={},{},{},{}
 local stocks={dock1={},dock2={},stock={}}
 local ids={43,44};local parks={[43]=pos(-4,8,-2),[44]=pos(-2,8,-2)}
@@ -163,12 +163,12 @@ host.start();assert(host.state().active)
 if recall then
  local t=turtles[43]
  local function ask(m)
-  m.req=tostring(now)..m.kind;m.pos=cp(t.p);m.cursor=0;m.fuel=800;m.limit=100000;m.capRepair=1;m.capPlan=2;m.capLoad=1
+  m.req=tostring(now)..m.kind;m.pos=cp(t.p);m.cursor=0;m.fuel=800;m.limit=100000;m.capRepair=1;m.capPlan=2;m.capLoad=1;m.capRejoin=1
   host.handle(43,m);return table.remove(t.queue,1)
  end
  local r=ask({kind="poll"});assert(r.status=="JOB"and r.dock==1 and not r.depotCruise);sawLegacy=true
  repeat now=now+.2;local rr=ask({kind="stage",task=r.task});if rr.status=="OK"then break end;assert(rr.status=="WAIT")until false
- local hs=host.state();hs.active=false;hs.jobs[43].recalled=true;if busy then hs.leases[2]=999 end;C.save("usb_host_state",hs)
+ local hs=host.state();hs.active=false;hs.jobs[43].recalled=true;if regroup then hs.groupMode=true end;if busy then hs.leases[2]=999 end;C.save("usb_host_state",hs)
  local W=t.env.dofile("usb_common.lua");local ws=W.load("usb_worker_state")
  r.fuelBefore=800;r.skipVersion=0;ws.job=r;ws.cursor=0;ws.phase="RECALLED";ws.recalled={resume="TO_DOCK"};W.save("usb_worker_state",ws)
  boot();t.reboot()

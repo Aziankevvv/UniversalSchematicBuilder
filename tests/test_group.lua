@@ -21,7 +21,7 @@ local localMoves=0
 local large=true
 local count=tonumber(arg and arg[1])or 8
 local dockCount=math.min(16,math.max(2,count/4))
-local injectRecall=arg and (arg[2]=="recall"or arg[2]=="recallspread"or arg[2]=="recallrise")
+local injectRecall=arg and (arg[2]=="recall"or arg[2]=="recallspread"or arg[2]=="recallrise"or arg[2]=="recallbuild"or arg[2]=="recallload")
 local recallMode=arg and arg[2]
 local planBytes=read("examples/Crystal-Pavilion.usb")
 if large then
@@ -30,6 +30,9 @@ if large then
  for i=1,count do local id=42+i;ids[i]=id;parks[id]=pos(-6+math.floor((i-1)/dockCount),8,(i-1)%dockCount)end
  for i=1,dockCount do local d={name="dock"..i,pos=pos(-2,4,i-1)};ds[i]=d;stocks[d.name]={};local k=key(pos(d.pos.x,d.pos.y-1,d.pos.z));world[k]=item("chest",0,1);docks[k]=d.name end
  planBytes=("USB1\n%d 25 1 1 %d\nminecraft:stone 0 minecraft:stone 0 64\n"):format(count,count)..string.char(0,0,0,0,0,count,0,1)
+ if recallMode=="recallbuild"then
+  planBytes=("USB1\n%d 25 3 1 %d\nminecraft:stone 0 minecraft:stone 0 64\n"):format(count,count+2*(count-1))..string.char(0,0,0,0,0,count,0,1)..string.char(0,1,0,1,0,count-1,0,1)..string.char(0,1,0,2,0,count-1,0,1)
+ end
 end
 local function env(id)
  local e=setmetatable({}, {__index=_G});e._G=e
@@ -153,6 +156,7 @@ for _,id in ipairs(ids)do createWorker(id)end
 host.start();assert(host.state().active)
 local maxJobs=0;local maxDocks=0;local maxLocal=0;local pickupCrash,probeCrash=false,false
 local groupCrash,recallSent,recallResumed=false,false,false
+local sawPartial,sawCleanup=false,false
 local maxConvoyOut,maxConvoyBack,maxSpread=0,0,0;local lastStage=-1
 local stageSeen={}
 
@@ -171,9 +175,16 @@ for tick=1,40000 do
   end
   if why=="PLACED"and not recallSent then assert(host.state().wave and host.state().wave.stage>=5,"Worker began building before group assembled")end
   if why=="PLACED"and not crashed then t.reboot();crashed=true end
-  if why=="PICKED"and not pickupCrash then t.reboot();pickupCrash=true end
+  if why=="PICKED"and not pickupCrash then t.reboot();pickupCrash=true;if recallMode=="recallload"and not recallSent then host.chat("tester","!build depot");recallSent=true end end
   if why=="MOVE"and not probeCrash then local state=t.env.dofile("usb_common.lua").load("usb_worker_state");if state.probe then t.reboot();probeCrash=true end end
   if why=="MOVE"and not hostRestart and tick>20 then boot();hostRestart=true end
+ end
+ if recallMode=="recallbuild"and not recallSent then
+  local partial,complete=false,false
+  for _,id in ipairs(ids)do local st=turtles[id].env.dofile("usb_common.lua").load("usb_worker_state")
+   if st.job then if st.cursor>0 and st.cursor<#st.job.points then partial=true elseif st.cursor==#st.job.points then complete=true end end
+  end
+  if partial and complete then host.chat("tester","!build depot");recallSent=true;sawPartial=true;sawCleanup=true end
  end
  maxConvoyOut=math.max(maxConvoyOut,out);maxConvoyBack=math.max(maxConvoyBack,back)
  local w=host.state().wave
@@ -185,7 +196,7 @@ for tick=1,40000 do
  end
  if recallSent and not recallResumed and not host.state().active and not host.state().drain then
   for _,id in ipairs(ids)do assert(key(turtles[id].p)==key(parks[id]),"Not at park after group recall")end
-  assert(host.start(),"Cannot resume saved group jobs");recallResumed=true
+  assert(host.start(),"Cannot resume saved group jobs");assert(host.state().wave and not host.state().wave.cancelled and host.state().wave.stage==0,"Recalled group not re-formed");recallResumed=true
  end
  local jobs=0;for _ in pairs(host.state().jobs)do jobs=jobs+1 end;maxJobs=math.max(maxJobs,jobs);local nd=0;for _ in pairs(host.state().leases)do nd=nd+1 end;maxDocks=math.max(maxDocks,nd)
  local nl=0;for _ in pairs(host.state().depotFlights or {})do nl=nl+1 end;maxLocal=math.max(maxLocal,nl)
@@ -205,7 +216,7 @@ assert(maxLocal>=1 and localMoves>0,"Parallel local flight not exercised")
 assert(not next(host.state().depotFlights or {}),"Short flight lease left behind")
 print("Peak concurrent local flights",maxLocal,"Local movement steps",localMoves,"Docks",maxDocks)
 assert(pickupCrash and probeCrash,"Missing restart injection")
-if injectRecall then assert(recallSent and recallResumed,"Group recall not exercised")
+if injectRecall then assert(recallSent and recallResumed,"Group recall not exercised");assert(recallMode~="recallbuild"or sawPartial and sawCleanup,"Partial and completed workers not tested")
 else assert(stageSeen[1]and stageSeen[4]and stageSeen[5]and stageSeen[6]and stageSeen[7]and stageSeen[10],"Missing group phase")
  assert(maxConvoyOut>1 and maxConvoyBack>1 and groupCrash,"Missing parallel convoy/restart")
 end

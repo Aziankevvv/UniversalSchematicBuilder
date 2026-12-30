@@ -33,7 +33,7 @@ end
 
 local function rpc(kind,extra,host)
  req=req+1;local token=tostring(my)..":"..tostring(os.epoch and os.epoch("utc")or os.clock())..":"..req
- local m={kind=kind,req=token,pos=P,capRepair=1,capPlan=2,capDepot=1,capRecall=1,capRedirect=1,capVoid=1,capGroup=1,capNav=1,capSkip=1,capRoute=1,capLoad=1,status=S and S.status or "SETUP",task=S and S.job and S.job.task,fuel=turtle.getFuelLevel(),limit=turtle.getFuelLimit(),cursor=S and S.cursor or 0}
+ local m={kind=kind,req=token,pos=P,capRepair=1,capPlan=2,capDepot=1,capRecall=1,capRedirect=1,capVoid=1,capGroup=1,capNav=1,capSkip=1,capRoute=1,capLoad=1,capRejoin=1,status=S and S.status or "SETUP",task=S and S.job and S.job.task,fuel=turtle.getFuelLevel(),limit=turtle.getFuelLimit(),cursor=S and S.cursor or 0}
  for k,v in pairs(extra or {})do m[k]=v end
  rednet.send(host or S.host,m,C.proto)
  local untilAt=os.clock()+4
@@ -595,7 +595,15 @@ local function recallStep()
   local r=rpc("poll")
   if r.status=="UPDATE"then update(r)end
   if r.status=="GO"and not r.recall then
-   S.phase=S.recalled.resume;S.recalled=nil;save();lastControl=os.clock();return
+   if r.regroup then
+    local rr=r.regroup;assert(rr.task==S.job.task and rr.cursor==S.cursor,"Regroup checkpoint differs")
+    S.job.group=rr.group;S.job.resumeCursor=rr.cursor;S.groupLeg=nil
+    if rr.mode=="load"then assert(empty()and S.cursor==0 and rr.group,"Regroup loading requires empty parked worker");S.phase="STAGE"
+    elseif rr.mode=="carry"then assert(rr.group and S.cursor<#S.job.points,"Regroup carry requires unfinished work");S.phase="ASSEMBLE"
+    elseif rr.mode=="cleanup"then assert(not rr.group and S.cursor==#S.job.points,"Regroup cleanup requires completed work");S.phase="RETURN_REQUEST"
+    else error("Invalid regroup mode")end
+   else S.phase=S.recalled.resume end
+   S.recalled=nil;save();lastControl=os.clock();return
   end
   sleep(1)
  end
@@ -718,7 +726,7 @@ local function runJob()
  end
  if S.phase=="FIRST"then
   if not S.travel and (C.eq(P,S.park)or C.eq(P,j.dockPos))and maybeRecall("FIRST",C.eq(P,j.dockPos)and j.depotCruise or nil)then return end
-  local b=j.points[1];travel(C.xyz(b.x,j.cruise-1,b.z),nil,j.group and not groupCancelled and C.eq(P,groupTarget(3)))
+  local b=j.points[(j.resumeCursor or 0)+1] or j.points[1];travel(C.xyz(b.x,j.cruise-1,b.z),nil,j.group and not groupCancelled and C.eq(P,groupTarget(3)))
   waitRpc("departed");S.phase=j.group and not groupCancelled and "GROUP_BUILD_GATE"or"BUILD";save()
  end
  if S.phase=="GROUP_BUILD_GATE"then
@@ -774,7 +782,7 @@ local function runJob()
   local r=waitRpc("return",{cargo=inv()});if r.status=="RECALL"then assert(maybeRecall("RETURN_REQUEST"));return end;j.returnPos=r.dockPos;S.phase="RETURN_DOCK";save()
  end
  if S.phase=="RETURN_DOCK"then
-  escapeStrip();travel(j.returnPos,j.group and C.eq(P,S.park)and j.depotCruise or (S.travel and S.travel.route=="depot"and S.travel.level or nil));S.phase="DUMP";save()
+  escapeStrip();travel(j.returnPos,C.eq(P,S.park)and j.depotCruise or (S.travel and S.travel.route=="depot"and S.travel.level or nil));S.phase="DUMP";save()
  end
  if S.phase=="DUMP"then
   gpscheck();assert(C.eq(P,j.returnPos),"Not at return dock");dump();assert(empty(),"Cargo remains");S.phase="PARK";save()

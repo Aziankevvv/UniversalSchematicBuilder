@@ -407,3 +407,7 @@ For a parked worker with an old saved loading job and no depot Y, install the ro
 ### Exact loading and automatic surplus recovery
 
 With all workers parked, exit the host dashboard, install `usb_pickup_update.lua`, run `usb_host rollout on`, then `usb_host run`. Wait for the worker rollout to complete before START. Every pickup is bounded by the missing quantity of its individual item key. Excess cargo is returned to its reserved loading chest and preserved; the host stages the exact remaining items. Items are never voided by this recovery. If a legacy worker is stuck at its assigned chest in PICKUP, stop its program and use `usb_pickup_worker_update.lua` on that stationary worker, then resume it.
+
+### Resuming a recalled convoy
+
+After DEPOT, wait for every worker to reach its assigned park. START re-forms the group from saved unfinished tasks and adds idle workers with non-overlapping work in the same 5x5 region. Loaded workers retain their cargo and resume at the next uncompleted block; completed workers return cargo locally without flying back to the build.
