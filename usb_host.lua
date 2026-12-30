@@ -192,7 +192,7 @@ end
 if cmd=="help"then help();return end
 assert(S,"Run usb_host setup first")
 local function idle()
- assert(not S.active and not next(S.jobs)and not S.flight and not next(S.depotFlights or {}) and not next(S.leases),"Pause; all active jobs must finish and workers park")
+ assert(not S.active and not next(S.jobs)and not S.flight and not next(S.airFlights or {}) and not next(S.depotFlights or {}) and not next(S.leases),"Pause; all active jobs must finish and workers park")
 end
 if cmd=="parkauto"then
  idle();assert(not next(S.ready)and not S.confirmed,"Cannot remap a registered or confirmed fleet")
@@ -620,6 +620,48 @@ local function overlaps(a,b)
  end end;return false
 end
 local function spreadPending()return S.wave and next(S.wave.spread or {})~=nil end
+-- Keep the original persisted single lease as the first reservation, so an
+-- update on a paused host does not revoke a worker already in the air.
+local function airList()
+ local t={};if S.flight then t[#t+1]=S.flight end
+ for _,f in pairs(S.airFlights or {})do t[#t+1]=f end;return t
+end
+local function airFor(id)
+ if S.flight and S.flight.id==id then return S.flight end
+ return (S.airFlights or {})[id]
+end
+local function airSet(id,f)
+ if S.flight and S.flight.id==id or not S.flight and not (S.airFlights or {})[id]then S.flight=f
+ else S.airFlights=S.airFlights or {};S.airFlights[id]=f end
+end
+local function airClear(id)
+ if S.flight and S.flight.id==id then
+  S.flight=nil;local k,v=next(S.airFlights or {});if k then S.flight=v;S.airFlights[k]=nil end
+ elseif S.airFlights then S.airFlights[id]=nil end
+end
+local function anyAir()return S.flight~=nil or next(S.airFlights or {})~=nil end
+-- Horizontal reservations include the one-block heading probe margin. The
+-- ascent/descent columns use their actual elevations; low parked Turtles
+-- cannot unnecessarily block a cruise-height flight over the same X/Z.
+local function airBoxes(f)
+ local a,b=f.from,f.target;if not a or not b then return nil end
+ if f.waiting then return {{a.x,a.x,a.y,a.y,a.z,a.z}}end
+ return {
+  {a.x,a.x,math.min(a.y,cruise),math.max(a.y,cruise),a.z,a.z},
+  {math.min(a.x,b.x)-1,math.max(a.x,b.x)+1,cruise,cruise,a.z-1,a.z+1},
+  {b.x-1,b.x+1,cruise,cruise,math.min(a.z,b.z)-1,math.max(a.z,b.z)+1},
+  {b.x,b.x,math.min(b.y,cruise),math.max(b.y,cruise),b.z,b.z}
+ }
+end
+local function airOverlap(a,b)
+ local aa,bb=airBoxes(a),airBoxes(b);if not aa or not bb then return true end
+ for _,x in ipairs(aa)do for _,y in ipairs(bb)do
+  if x[1]<=y[2]and y[1]<=x[2]and x[3]<=y[4]and y[3]<=x[4]and x[5]<=y[6]and y[5]<=x[6]then return true end
+ end end;return false
+end
+local function airConflict(candidate,id)
+ for _,f in ipairs(airList())do if f.id~=id and airOverlap(candidate,f)then return true end end;return false
+end
 local function allocate(id,m)
  if not S.active or not tasks or S.drain then return nil end
  assert(not S.place.repair or m.capRepair==1,"Update worker for repair mode")
@@ -704,7 +746,9 @@ local function requestDepot(id,j,m)
   reply(id,m,{status="OK"});return
  end
  assert(C.eq(m.pos,from),"Local flight must begin at reserved park/dock")
- if (S.flight and S.flight.id==id)or localConflicts(row,id)or globalConflicts(row,S.flight)then
+ local conflict=airFor(id)~=nil or localConflicts(row,id)
+ for _,f in ipairs(airList())do if globalConflicts(row,f)then conflict=true;break end end
+ if conflict then
   reply(id,m,{status="WAIT",detail="Depot row reserved"});return
  end
  S.depotFlights[id]={id=id,nonce=m.nonce,row=row,from=from,target=target,level=depot.level};save();reply(id,m,{status="OK"})
@@ -775,7 +819,7 @@ local function handle(id,m)
  assert(j and m.task==j.task,"No matching active task")
  if m.kind=="recall_parked"then
   assert(m.capRecall==1 and C.eq(m.pos,S.parks[id]),"Recall requires exact assigned park")
-  assert(not (S.flight and S.flight.id==id)and not (S.depotFlights or {})[id]and not (S.wave and (S.wave.spread or {})[id]),"Recall flight still reserved")
+  assert(not airFor(id)and not (S.depotFlights or {})[id]and not (S.wave and (S.wave.spread or {})[id]),"Recall flight still reserved")
   assert(C.integer(m.cursor)and m.cursor>=0 and m.cursor<=#tasks[j.task].points,"Invalid recall cursor")
   -- Idempotent after a lost final ACK. No task cursor, stock, or lease is discarded.
   if S.drain then j.recalled=true;save();finishRecall()end
@@ -855,11 +899,16 @@ local function handle(id,m)
   assert(not (S.depotFlights or {})[id],"Complete local depot flight before diverting")
   if spreadPending()then reply(id,m,{status="WAIT",detail="Clearing short group approach routes"});return end
   if S.wave and S.wave.probe then reply(id,m,{status="WAIT",detail="Group GPS probe reserved"});return end
-  local f=S.flight
-  if f and (f.id~=id or f.nonce~=m.nonce)then reply(id,m,{status="WAIT",detail="Recall lane reserved"});return end
-  -- Same nonce and target are idempotent after a lost response/reboot.
-  if f and f.redirect and C.eq(f.target,m.target)then reply(id,m,{status="OK"});return end
+  local f=airFor(id)
+  if f then assert(f.nonce==m.nonce,"Recall nonce differs from reserved flight")end
+  -- The worker checkpoints the changed target BEFORE requesting its
+  -- diversion, and stays stationary until permission. Preserve that exact
+  -- occupied point but free the abandoned portion of its old path.
+  if f and f.redirect and not f.waiting and C.eq(f.target,m.target)then reply(id,m,{status="OK"});return end
   assert(not S.lastFlight or S.lastFlight[id]~=m.nonce,"Cannot redirect completed flight")
+  if not f or not f.waiting then
+   f={id=id,nonce=m.nonce,from=m.pos,target=m.pos,waiting=true,redirect=true};airSet(id,f);save()
+  else assert(C.eq(f.from,m.pos),"Waiting recall position changed")end
   local p=S.parks[id]
   local fuel=m.fuel=="unlimited"and math.huge or tonumber(m.fuel)or 0
   local need=math.abs(cruise-m.pos.y)+math.abs(cruise-p.y)+math.abs(m.pos.x-p.x)+math.abs(m.pos.z-p.z)+4
@@ -868,7 +917,8 @@ local function handle(id,m)
   for _,localFlight in pairs(S.depotFlights or {})do
    if globalConflicts(localFlight.row,candidate)then reply(id,m,{status="WAIT",detail="Recall depot row reserved"});return end
   end
-  S.flight=candidate;save();reply(id,m,{status="OK"});return
+  if airConflict(candidate,id)then reply(id,m,{status="WAIT",detail="Waiting for crossing recall corridor"});return end
+  airSet(id,candidate);save();reply(id,m,{status="OK"});return
  elseif m.kind=="flight"then
   if m.route=="spread"then
    local w=assert(S.wave,"No active convoy");assert(j.group and w.members[id]==j.task,"No assigned group approach")
@@ -887,7 +937,7 @@ local function handle(id,m)
    local last=tasks[j.task].points[#tasks[j.task].points]
    local inbound=w.stage==6 and j.phase=="BUILD"and m.cursor==#tasks[j.task].points and C.eq(m.pos,C.xyz(last.x,last.y+1,last.z))and C.eq(m.target,groupTarget(id,6))
    assert(outbound or inbound,"Not at reserved approach origin")
-   if S.flight or w.probe or next(S.depotFlights or {})then reply(id,m,{status="WAIT",detail="Waiting for clear group approach"});return end
+   if anyAir()or w.probe or next(S.depotFlights or {})then reply(id,m,{status="WAIT",detail="Waiting for clear group approach"});return end
    local candidate={id=id,nonce=m.nonce,from=m.pos,target=m.target}
    for _,other in pairs(w.spread)do
     if overlaps(candidate,other)then reply(id,m,{status="WAIT",detail="Nearby group flight corridor"});return end
@@ -899,15 +949,18 @@ local function handle(id,m)
   if m.route=="depot"then requestDepot(id,j,m);return end
   if S.wave and S.wave.probe then reply(id,m,{status="WAIT",detail="Group GPS probe reserved"});return end
   assert(not (S.depotFlights or {})[id],"Finish local flight first")
-  if S.flight then
-   if S.flight.id==id and S.flight.nonce==m.nonce and C.eq(S.flight.target,m.target)then reply(id,m,{status="OK"});return end
-   reply(id,m,{status="WAIT",detail="Air lane reserved"});return
+  local f=airFor(id)
+  if f then
+   assert(not f.waiting and f.nonce==m.nonce and C.eq(f.target,m.target),"Interrupted air corridor differs")
+   reply(id,m,{status="OK"});return
   end
+  assert(m.pos and C.integer(m.pos.x)and C.integer(m.pos.y)and C.integer(m.pos.z)and C.integer(m.nonce),"Malformed air corridor")
   local candidate={id=id,nonce=m.nonce,target=m.target,from=m.pos}
+  if airConflict(candidate,id)then reply(id,m,{status="WAIT",detail="Waiting for crossing flight corridor"});return end
   for _,f in pairs(S.depotFlights or {})do
    if globalConflicts(f.row,candidate)then reply(id,m,{status="WAIT",detail="Depot row crossing reserved"});return end
   end
-  S.flight=candidate;save();reply(id,m,{status="OK"});return
+  airSet(id,candidate);save();reply(id,m,{status="OK"});return
  elseif m.kind=="flight_done"then
   if S.lastFlight and S.lastFlight[id]==m.nonce then reply(id,m,{status="OK"});return end
   if m.route=="spread"then
@@ -919,8 +972,9 @@ local function handle(id,m)
    assert(f and f.nonce==m.nonce and C.eq(m.pos,f.target),"Local flight not confirmed at target")
    S.depotFlights[id]=nil
   else
-   assert(S.flight and S.flight.id==id and S.flight.nonce==m.nonce and C.eq(m.pos,S.flight.target),"Flight not confirmed at target")
-   S.flight=nil
+   local f=airFor(id)
+   assert(f and not f.waiting and f.nonce==m.nonce and C.eq(m.pos,f.target),"Flight not confirmed at target")
+   airClear(id)
   end
   S.lastFlight=S.lastFlight or {};S.lastFlight[id]=m.nonce;save();reply(id,m,{status="OK"});return
  elseif m.kind=="departed"then

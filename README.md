@@ -104,6 +104,10 @@ usb_host condenser projecte:condenser_123 minecraft:quartz_block@0
 
 The MK1 rule only takes matching target material from slots 2–91; MK2 only uses the output section (43–84). For an unfamiliar condenser layout, use an ordinary intermediate chest instead.
 
+### Parallel reserved flight corridors
+
+The host now allows multiple ordinary flights whose three-dimensional routes do not overlap. This applies to already assigned jobs and older workers without reinstalling them. A paused or restarted host retains the existing reservation; recalled workers release abandoned routes only after reporting their stationary GPS position. Flight reservations include the GPS heading-probe margin and protect local depot rows. Conflicting routes still wait until the crossing clears. This safety mechanism is enabled automatically.
+
 ### Optional: synchronized group convoys
 
 Stop the host dashboard with Q, then enable synchronized waves:
