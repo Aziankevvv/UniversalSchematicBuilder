@@ -104,6 +104,16 @@ usb_host condenser projecte:condenser_123 minecraft:quartz_block@0
 
 The MK1 rule only takes matching target material from slots 2–91; MK2 only uses the output section (43–84). For an unfamiliar condenser layout, use an ordinary intermediate chest instead.
 
+### Optional: discard verified surplus returns
+
+With a wired Railcraft Void Chest, stop the host dashboard with Q and run:
+```text
+usb_host void railcraft:chest_void_123 YES
+usb_host rollout on
+usb_host run
+```
+Replace the example peripheral with the actual connected Void Chest name. Disposal is off by default. Only newly returned planned material reported by an updated Turtle is eligible, and only after every other task requiring that material is complete. Existing loading-chest contents, ordinary resource chests, fuel, and unrecognized salvage are not destroyed. A missing or full Void Chest does not prevent the worker returning to its park. Never externally deposit or extract from a reserved return dock; its inventory is snapshotted for the transfer. Disable disposal with `usb_host void off` after exiting the dashboard. Use `usb_host void status` to see the configured destination. Existing workers update when idle and parked; active jobs and their checkpoints are preserved.
+
 ### B. Existing Eclipse Luna fleet (configuration import)
 
 The following is an illustrative 64-worker, 16-dock installation. **Do not copy these example IDs unless they actually match your own computers.** The importer reads your real existing configuration automatically.

@@ -45,6 +45,7 @@ local function chooseSetup()
   if e=="mouse_click"and y==4 then return "2"end
  end
 end
+local function isVoid(n)return type(n)=="string"and n:match("^railcraft:chest_void_%d+$")~=nil end
 local function validateConfig(s)
  local used,positions,names={},{},{}
  assert(#s.ids>=1 and #s.ids<=64,"Enter 1-64 distinct worker IDs")
@@ -56,7 +57,7 @@ local function validateConfig(s)
  end
  assert(#s.docks>=1 and #s.docks<=16,"Enter 1-16 docks")
  for _,d in ipairs(s.docks)do
-  assert(not names[d.name],"Duplicate dock");names[d.name]=true
+  assert(not isVoid(d.name),"Void chest cannot be a loading dock");assert(not names[d.name],"Duplicate dock");names[d.name]=true
   local k=("%d:%d"):format(d.pos.x,d.pos.z);assert(not positions[k],"Dock and park columns overlap");positions[k]=true
   assert(d.pos.y>=1 and d.pos.y<=252,"Invalid dock height")
   C.list(d.name);assert(peripheral.call(d.name,"size")>=32,"Dock needs >=32 slots")
@@ -162,7 +163,7 @@ local function setup(mode)
   if p~="none"then n.preview=assert(C.integer(p));assert(n.preview>=0 and n.preview~=os.getComputerID())end
   for _,name in ipairs(words(ask("Resource chest peripheral names (space-separated), or NONE","NONE")))do
    if name~="NONE"then
-    assert(not name:find("condenser",1,true),"Register condensers after setup")
+    assert(not isVoid(name),"Configure Void Chest separately");assert(not name:find("condenser",1,true),"Register condensers after setup")
     C.list(name);n.sources[name]={size=peripheral.call(name,"size")}
    end
   end
@@ -184,6 +185,7 @@ local function help()
  print("usb_host plan | confirm | run | positions | status")
  print("usb_host parkauto (before worker registration)")
  print("usb_host store PERIPHERAL | condenser PERIPHERAL ITEM@META")
+ print("usb_host void PERIPHERAL YES | void off | void status")
  print("usb_host preview ID | remote ID|off | chatowner NAME | updateworkers | rollout on|off | autoalign on|off")
 end
 if cmd=="help"then help();return end
@@ -238,12 +240,23 @@ if cmd=="remote"then
  assert(not id or(id>=0 and id<=2147483647 and id~=os.getComputerID()and id~=S.preview and not S.parks[id]),"Remote must be a separate computer, not a worker or preview")
  S.remoteID=id;S.remoteLast=nil;save();print("Pocket remote: "..tostring(id or "OFF").." | Preview unchanged: "..tostring(S.preview or "OFF"));return
 end
+if cmd=="void"then
+ if not A[2]or A[2]=="status"then print("Return-only Void Chest: "..tostring(S.voidChest or "OFF"));return end
+ assert(not S.active,"Pause and exit the host first")
+ if A[2]=="off"then S.voidChest=nil;save();print("Void disabled");return end
+ local n=A[2];assert(isVoid(n),"Use a wired Railcraft Void Chest peripheral")
+ assert(not S.sources[n],"Void Chest cannot also be a source")
+ for _,d in ipairs(S.docks)do assert(d.name~=n,"Void Chest cannot also be a dock")end
+ assert(peripheral.call(n,"size")>0,"Void Chest is not available")
+ assert(A[3]=="YES","Permanently destroy only verified returns no longer required: add YES")
+ S.voidChest=n;save();print("Return-only Void Chest: "..n..". Enable rollout before RUN.");return
+end
 if cmd=="store"or cmd=="condenser"then
  -- Sources are not job-owned: only the destination dock and its exact
  -- manifest are leased. Adding or refreshing a source while stopped cannot
  -- invalidate the saved worker cursor, inventory contract, or flight lease.
  assert(not S.active,"Pause and exit the host before registering sources")
- local n=assert(A[2],"Provide a connected inventory")
+ local n=assert(A[2],"Provide a connected inventory");assert(not isVoid(n),"Use void command, never register a Void Chest as a source")
  for _,d in ipairs(S.docks)do assert(d.name~=n,"Already a dock")end
  local items=C.list(n);local size=peripheral.call(n,"size")
  local old=S.sources[n]
@@ -316,7 +329,10 @@ if cmd=="place"then
 end
 -- Explicit source rules: do not touch condenser template slot or fuel/EMC input.
 local function sourceSlots(n,rule)
- local result={};local ok,items=pcall(C.list,n);if not ok then return result end
+ local result={};if isVoid(n)then return result end
+ -- Prevent other dock-filling requests from consuming the return baseline.
+ if rule.dock then for i,d in ipairs(S.docks)do if d.name==n then local j=S.jobs[S.leases[i]];if j and j.phase=="RETURN"and j.voidReturn then return result end;break end end end
+ local ok,items=pcall(C.list,n);if not ok then return result end
  for slot,it in pairs(items)do
   local key=C.key(it)
   if key and (not rule.condenser or(rule.size==84 and slot>=43 and slot<=84)or(rule.size==91 and slot>=2 and key==rule.target))
@@ -383,7 +399,7 @@ end
 local rolloutFiles,rolloutRetry
 if S.rollout then
  local ok,w,c=pcall(function()return C.fetch(C.URL.."usb_worker.lua"),C.fetch(C.URL.."usb_common.lua")end)
- if ok and load(w)and load(c)and w:find("capDepot=1",1,true)and w:find("capRecall=1",1,true)and w:find("capRedirect=1",1,true)then
+ if ok and load(w)and load(c)and w:find("capDepot=1",1,true)and w:find("capRecall=1",1,true)and w:find("capRedirect=1",1,true)and(not S.voidChest or w:find("capVoid=1",1,true))then
   rolloutFiles={workerHash=C.hash(w),commonHash=C.hash(c)};rolloutRetry={}
  else print("Worker rollout download unavailable; current jobs preserved")end
 end
@@ -473,6 +489,58 @@ local function fill(d,slots)
  end
  if scan.next>#scan.sources then scans[d.name]=nil;return false,"Missing "..(w.count-have).." x "..w.key end
  return false,"Searching for "..w.key
+end
+-- Count all unfinished work, including active/paused/recalled tasks.
+-- A type is disposable only once the returning task is its final consumer.
+local remaining={}
+local function taskMaterials(t)
+ local counts={};for k,q in pairs(t.need)do local key=P.palette[k].key;counts[key]=(counts[key]or 0)+q end;return counts
+end
+if tasks then for _,t in ipairs(tasks)do if not S.done[t.id]then for k,q in pairs(taskMaterials(t))do remaining[k]=(remaining[k]or 0)+q end end end end
+local function protected(k)
+ return k:match("^minecraft:coal@")or k:match("^minecraft:coal_block@")or k:match("^minecraft:lava_bucket@")or k:match("^minecraft:blaze_rod@")or k:match("^projecte:")
+end
+local function returnSnapshot(j,d,m)
+ if not isVoid(S.voidChest)or m.capVoid~=1 or type(m.cargo)~="table"then return end
+ local cargo,total={},0
+ for k,q in pairs(m.cargo)do
+  if type(k)~="string"or not k:match("^[%w_:./-]+@%d+$")or type(q)~="number"or not C.integer(q)or q<=0 or q>1024 then return end
+  total=total+q;if total>1024 then return end
+  -- Only planned material types; never discard unknown salvage or fuel.
+  if P.counts[k]and not protected(k)then cargo[k]=q end
+ end
+ if not next(cargo)then return end
+ local ok,list=pcall(C.list,d.name);if not ok then return end
+ local baseline={};local slots={}
+ for i,it in pairs(list)do local k=C.key(it);slots[i]=true
+  if k and cargo[k]then baseline[k]=(baseline[k]or 0)+it.count;slots[i]={key=k,count=it.count}end
+ end
+ j.voidReturn={target=S.voidChest,cargo=cargo,baseline=baseline,slots=slots}
+end
+-- One bounded transfer per finish request. Pre-reserve the maximum debit
+-- before touching the void inventory, so interruption can only keep excess.
+local function voidReturned(j)
+ local v=j.voidReturn;if not v or not isVoid(v.target)or S.voidChest~=v.target then return false end
+ if S.sources[v.target]then return false end
+ for _,d in ipairs(S.docks)do if d.name==v.target then return false end end
+ local name=S.docks[j.dock].name
+ local list=C.list(name);local totals={};local current=taskMaterials(tasks[j.task])
+ for _,it in pairs(list)do local k=C.key(it);if k and v.cargo[k]then totals[k]=(totals[k]or 0)+it.count end end
+ for i,it in pairs(list)do
+  local k=C.key(it);local old=v.slots[i]
+  if k and (v.cargo[k]or 0)>0 and not protected(k)and P.counts[k]and (remaining[k]or 0)<=(current[k]or 0)and (not old or type(old)=="table"and old.key==k)then
+   local q=math.min(v.cargo[k],it.count-(old and old.count or 0),(totals[k]or 0)-(v.baseline[k]or 0))
+   if q>0 then
+    v.cargo[k]=v.cargo[k]-q;save()
+    local got=peripheral.call(name,"pushItems",v.target,i,q)
+    assert(type(got)=="number"and got>=0 and got<=q,"Uncertain void transfer")
+    local after=C.list(name)[i];assert((not after or C.key(after)==k)and (after and after.count or 0)==it.count-got,"Uncertain void source change")
+    if got>0 then print("Voided return: "..got.." x "..k)end
+    return got>0
+   end
+  end
+ end
+ return false
 end
 local function doneCount()
  local n=0;if tasks then for i in pairs(S.done)do n=n+#tasks[i].points end end;return n
@@ -588,7 +656,7 @@ local function handle(id,m)
  if id==S.remoteID and (m.kind=="remote_view"or m.kind=="remote_cmd")then remoteRequest(id,m);return end
  if not worker(id)then return end
  seen[id]=os.clock()
- if m.pos then S.reports[id]={pos=m.pos,status=m.status or m.kind,fuel=m.fuel,cursor=m.cursor,capRepair=m.capRepair,capPlan=m.capPlan,capDepot=m.capDepot,capRecall=m.capRecall,capRedirect=m.capRedirect}end
+ if m.pos then S.reports[id]={pos=m.pos,status=m.status or m.kind,fuel=m.fuel,cursor=m.cursor,capRepair=m.capRepair,capPlan=m.capPlan,capDepot=m.capDepot,capRecall=m.capRecall,capRedirect=m.capRedirect,capVoid=m.capVoid}end
  if m.kind=="register"then
   assert(not S.jobs[id],"Worker has saved active job; preserve its state")
   if S.autoPark and not S.ready[id] and not S.active and not C.eq(m.pos,S.parks[id])then
@@ -607,7 +675,7 @@ local function handle(id,m)
   print("Worker "..id.." update: "..tostring(m.status));reply(id,m,{status="OK"});return
  end
  if m.kind=="poll"then
-  if rolloutFiles and not j and not m.task and C.eq(m.pos,S.parks[id])and (m.capDepot~=1 or m.capRecall~=1 or m.capRedirect~=1)then
+  if rolloutFiles and not j and not m.task and C.eq(m.pos,S.parks[id])and (m.capDepot~=1 or m.capRecall~=1 or m.capRedirect~=1 or(S.voidChest and m.capVoid~=1))then
    if not rolloutRetry[id]or os.clock()>=rolloutRetry[id]then
     rolloutRetry[id]=os.clock()+10
     reply(id,m,{status="UPDATE",workerHash=rolloutFiles.workerHash,commonHash=rolloutFiles.commonHash})
@@ -616,7 +684,7 @@ local function handle(id,m)
   end
   if rolloutFiles then
    local all=true
-   for _,wid in ipairs(S.ids)do local r=S.reports[wid];if not seen[wid]or os.clock()-seen[wid]>15 or not r or r.capDepot~=1 or r.capRecall~=1 or r.capRedirect~=1 then all=false;break end end
+   for _,wid in ipairs(S.ids)do local r=S.reports[wid];if not seen[wid]or os.clock()-seen[wid]>15 or not r or r.capDepot~=1 or r.capRecall~=1 or r.capRedirect~=1 or(S.voidChest and r.capVoid~=1)then all=false;break end end
    if all then S.rollout=false;rolloutFiles=nil;save();print("All workers updated")end
   end
   if not S.active then reply(id,m,{status="PAUSE"});return end
@@ -710,11 +778,16 @@ local function handle(id,m)
   assert(j.phase=="BUILD"or j.phase=="RETURN","Wrong return stage")
   assert(m.cursor==#tasks[j.task].points,"Task not fully checkpointed")
   if j.phase=="BUILD"then local d=freeDock(id,j.depotCruise~=nil);if not d then reply(id,m,{status="WAIT",detail="Waiting for free return dock"});return end
-   S.leases[d]=id;j.dock=d;j.phase="RETURN";save()end
+   S.leases[d]=id;j.dock=d;j.phase="RETURN";returnSnapshot(j,S.docks[d],m);save()end
   reply(id,m,{status="OK",dock=j.dock,dockPos=S.docks[j.dock].pos});return
  elseif m.kind=="finish"then
   assert(j.phase=="RETURN"and m.cursor==#tasks[j.task].points and C.eq(m.pos,S.parks[id]),"Not completed at park")
   assert(S.leases[j.dock]==id,"Return dock lease lost")
+  -- Fail open: a full/disconnected void never holds up a finished Turtle.
+  local ok,more=pcall(voidReturned,j)
+  if ok and more then reply(id,m,{status="WAIT",detail="Sorting unused returns"});return end
+  if not ok then print("Void unavailable; remaining returns kept: "..tostring(more))end
+  for k,q in pairs(taskMaterials(tasks[j.task]))do remaining[k]=math.max(0,(remaining[k]or 0)-q)end
   S.leases[j.dock]=nil;S.jobs[id]=nil;S.done[j.task]=true;S.lastDone=S.lastDone or {};S.lastDone[id]=j.task;save();finishRecall();advanceWindow();reply(id,m,{status="OK"});return
  end
  reply(id,m,{status="ERROR",detail="Unknown request"})

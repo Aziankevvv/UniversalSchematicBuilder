@@ -8,7 +8,7 @@ local function save()C.save(base,S)end
 local req=0;local recallRequested=false;local redirectSupported=false
 local function rpc(kind,extra,host)
  req=req+1;local token=tostring(my)..":"..tostring(os.epoch and os.epoch("utc")or os.clock())..":"..req
- local m={kind=kind,req=token,pos=P,capRepair=1,capPlan=2,capDepot=1,capRecall=1,capRedirect=1,status=S and S.status or "SETUP",task=S and S.job and S.job.task,fuel=turtle.getFuelLevel(),limit=turtle.getFuelLimit(),cursor=S and S.cursor or 0}
+ local m={kind=kind,req=token,pos=P,capRepair=1,capPlan=2,capDepot=1,capRecall=1,capRedirect=1,capVoid=1,status=S and S.status or "SETUP",task=S and S.job and S.job.task,fuel=turtle.getFuelLevel(),limit=turtle.getFuelLimit(),cursor=S and S.cursor or 0}
  for k,v in pairs(extra or {})do m[k]=v end
  rednet.send(host or S.host,m,C.proto)
  local untilAt=os.clock()+4
@@ -374,7 +374,7 @@ local function runJob()
   S.phase="RETURN_REQUEST";save()
  end
  if S.phase=="RETURN_REQUEST"then
-  local r=waitRpc("return");if r.status=="RECALL"then assert(maybeRecall("RETURN_REQUEST"));return end;j.returnPos=r.dockPos;S.phase="RETURN_DOCK";save()
+  local r=waitRpc("return",{cargo=inv()});if r.status=="RECALL"then assert(maybeRecall("RETURN_REQUEST"));return end;j.returnPos=r.dockPos;S.phase="RETURN_DOCK";save()
  end
  if S.phase=="RETURN_DOCK"then
   travel(j.returnPos);S.phase="DUMP";save()
