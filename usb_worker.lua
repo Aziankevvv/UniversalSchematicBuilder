@@ -5,16 +5,16 @@ local A={...};local base="usb_worker_state";local S=C.load(base)
 local my=os.getComputerID()
 local P
 local function save()C.save(base,S)end
-local req=0;local recallRequested=false
+local req=0;local recallRequested=false;local redirectSupported=false
 local function rpc(kind,extra,host)
  req=req+1;local token=tostring(my)..":"..tostring(os.epoch and os.epoch("utc")or os.clock())..":"..req
- local m={kind=kind,req=token,pos=P,capRepair=1,capPlan=2,capDepot=1,capRecall=1,status=S and S.status or "SETUP",task=S and S.job and S.job.task,fuel=turtle.getFuelLevel(),limit=turtle.getFuelLimit(),cursor=S and S.cursor or 0}
+ local m={kind=kind,req=token,pos=P,capRepair=1,capPlan=2,capDepot=1,capRecall=1,capRedirect=1,status=S and S.status or "SETUP",task=S and S.job and S.job.task,fuel=turtle.getFuelLevel(),limit=turtle.getFuelLimit(),cursor=S and S.cursor or 0}
  for k,v in pairs(extra or {})do m[k]=v end
  rednet.send(host or S.host,m,C.proto)
  local untilAt=os.clock()+4
  repeat
   local id,r=rednet.receive(C.proto,math.max(.05,untilAt-os.clock()))
-  if id==(host or S.host)and type(r)=="table"and r.kind=="reply"and r.req==token then recallRequested=r.recall==true;return r end
+  if id==(host or S.host)and type(r)=="table"and r.kind=="reply"and r.req==token then recallRequested=r.recall==true;redirectSupported=r.capRedirect==1;return r end
  until os.clock()>=untilAt
  return {status="WAIT",detail="Host not responding"}
 end
@@ -49,9 +49,24 @@ end
 local function gpscheck()
  P=C.gps();return P
 end
+-- A persisted diversion is committed before the next physical movement.
+-- Local depot hops are already short: keep their row leases until arrival.
+-- A heading probe or open repair column must be restored before diverting.
+local function divertFlight()
+ if not redirectSupported or not recallRequested or S.probe or next(S.openings or {})then return end
+ if not S.travel then
+  if S.phase=="BUILD"then S.recalled={resume="BUILD"};S.phase="RECALL";save();error("USB_RECALL_DIVERT",0)end
+  return
+ end
+ if S.travel.route=="depot"or S.travel.redirect or S.travel.arrived then return end
+ if S.phase~="TO_DOCK"and S.phase~="FIRST"and S.phase~="BUILD"and S.phase~="RETURN_DOCK"then return end
+ S.recalled={resume=S.phase};S.phase="RECALL";S.travel.redirect=true;S.travel.target=S.park;save()
+ error("USB_RECALL_DIVERT",0)
+end
 local function waitRpc(k,extra)
  while true do
   local r=rpc(k,extra)
+   if k=="flight"then divertFlight()end
    if recallRequested and ((k=="stage"and C.eq(P,S.park))or(k=="return"and r.status~="OK"))then return {status="RECALL"}end
   if r.status=="OK"or r.status=="GO"or r.status=="FINISHED"then return r end
   if r.status=="ERROR"then set("BLOCKED: "..tostring(r.detail));sleep(2)
@@ -71,7 +86,7 @@ local function control(force)
 end
 local function motion(fn,label)
  while true do
-  control()
+  control();divertFlight()
   local ok,why=fn()
   if ok then return end
   set("BLOCKED "..label..": "..tostring(why));sleep(2);gpscheck()
@@ -97,7 +112,7 @@ end
 local function calibrate()
  undoProbe();gpscheck()
  for _=1,4 do
-  control();local o=C.xyz(P.x,P.y,P.z);S.probe=o;save()
+  control();divertFlight();local o=C.xyz(P.x,P.y,P.z);S.probe=o;save()
   if turtle.forward()then
    local ok,q=pcall(C.gps)
    if ok then
@@ -130,8 +145,8 @@ local function travel(target,depotLevel)
  -- before requesting a fresh flight. Host will acknowledge the same nonce.
  gpscheck()
  if C.eq(P,target)and S.travel.arrived then waitRpc("flight_done",{nonce=nonce,route=S.travel.route});S.travel=nil;save();return end
- waitRpc("flight",{nonce=nonce,target=target,route=S.travel.route})
- set((S.travel.route=="depot"and"DEPOT FLIGHT to "or"FLYING to ")..C.pos(target))
+ waitRpc(S.travel.redirect and "flight_redirect"or"flight",{nonce=nonce,target=target,route=S.travel.route})
+ set((S.travel.redirect and"DEPOT RECALL to "or S.travel.route=="depot"and"DEPOT FLIGHT to "or"FLYING to ")..C.pos(target))
  undoProbe();gpscheck()
  vertical(S.travel.level or S.job.cruise);if not heading then calibrate()end;horiz(target.x,target.z);vertical(target.y)
  gpscheck();assert(C.eq(P,target),"Flight GPS mismatch");S.travel.arrived=true;save()
@@ -391,6 +406,6 @@ while true do
  end)
  if not ok then
   if tostring(e):find("Terminated",1,true)then error(e,0)end
-  set("BLOCKED: "..tostring(e));sleep(2)
+  if tostring(e)=="USB_RECALL_DIVERT"then set("DEPOT RECALL");sleep(0)else set("BLOCKED: "..tostring(e));sleep(2)end
  end
 end

@@ -344,3 +344,17 @@ usb_host run
 ```
 
 Use the actual peripheral name. For MK1 the specified target must match slot 1; that slot is never removed. Existing tasks, flight and dock leases are retained. The host must be stopped before changing source rules.
+
+### Immediate checkpointed recall in flight
+
+An updated worker can divert an active long-distance flight to its original park at the next safe motion boundary (control polling may take a few seconds). The existing flight nonce and exclusive reservation are redirected, not deleted. Short depot hops finish their protected local row; open repair cells and heading probes must be restored before recall. The route still uses the safe long-distance cruise level when required. An offline worker cannot receive DEPOT.
+
+For an existing host, press Q, then:
+
+```text
+wget run https://raw.githubusercontent.com/Aziankevvv/UniversalSchematicBuilder/main/usb_recall_update.lua
+usb_host rollout on
+usb_host run
+```
+
+Parked **idle** workers update centrally; older assigned workers still follow their installed code until they finish their current job. For an individual old worker that cannot finish or return, stop its program normally, then use `wget run https://raw.githubusercontent.com/Aziankevvv/UniversalSchematicBuilder/main/usb_worker_recall_update.lua` followed by `usb_worker auto`. That installer preserves the current job and position checkpoint and refuses an unknown worker version or an interrupted central update. Never delete worker state or manually move a leased Turtle. The host must also run the recall version.

@@ -383,11 +383,11 @@ end
 local rolloutFiles,rolloutRetry
 if S.rollout then
  local ok,w,c=pcall(function()return C.fetch(C.URL.."usb_worker.lua"),C.fetch(C.URL.."usb_common.lua")end)
- if ok and load(w)and load(c)and w:find("capDepot=1",1,true)and w:find("capRecall=1",1,true)then
+ if ok and load(w)and load(c)and w:find("capDepot=1",1,true)and w:find("capRecall=1",1,true)and w:find("capRedirect=1",1,true)then
   rolloutFiles={workerHash=C.hash(w),commonHash=C.hash(c)};rolloutRetry={}
  else print("Worker rollout download unavailable; current jobs preserved")end
 end
-local function reply(id,m,v)v.req=m.req;v.kind="reply";v.active=S.active;v.recall=S.drain==true;rednet.send(id,v,C.proto)end
+local function reply(id,m,v)v.req=m.req;v.kind="reply";v.active=S.active;v.recall=S.drain==true;v.capRedirect=1;rednet.send(id,v,C.proto)end
 local function worker(id)return S.parks[id]~=nil end
 local function freeDock(id,short)
  if short and depot and depot.rows[id]then
@@ -588,7 +588,7 @@ local function handle(id,m)
  if id==S.remoteID and (m.kind=="remote_view"or m.kind=="remote_cmd")then remoteRequest(id,m);return end
  if not worker(id)then return end
  seen[id]=os.clock()
- if m.pos then S.reports[id]={pos=m.pos,status=m.status or m.kind,fuel=m.fuel,cursor=m.cursor,capRepair=m.capRepair,capPlan=m.capPlan,capDepot=m.capDepot,capRecall=m.capRecall}end
+ if m.pos then S.reports[id]={pos=m.pos,status=m.status or m.kind,fuel=m.fuel,cursor=m.cursor,capRepair=m.capRepair,capPlan=m.capPlan,capDepot=m.capDepot,capRecall=m.capRecall,capRedirect=m.capRedirect}end
  if m.kind=="register"then
   assert(not S.jobs[id],"Worker has saved active job; preserve its state")
   if S.autoPark and not S.ready[id] and not S.active and not C.eq(m.pos,S.parks[id])then
@@ -607,7 +607,7 @@ local function handle(id,m)
   print("Worker "..id.." update: "..tostring(m.status));reply(id,m,{status="OK"});return
  end
  if m.kind=="poll"then
-  if rolloutFiles and not j and not m.task and C.eq(m.pos,S.parks[id])and (m.capDepot~=1 or m.capRecall~=1)then
+  if rolloutFiles and not j and not m.task and C.eq(m.pos,S.parks[id])and (m.capDepot~=1 or m.capRecall~=1 or m.capRedirect~=1)then
    if not rolloutRetry[id]or os.clock()>=rolloutRetry[id]then
     rolloutRetry[id]=os.clock()+10
     reply(id,m,{status="UPDATE",workerHash=rolloutFiles.workerHash,commonHash=rolloutFiles.commonHash})
@@ -616,7 +616,7 @@ local function handle(id,m)
   end
   if rolloutFiles then
    local all=true
-   for _,wid in ipairs(S.ids)do local r=S.reports[wid];if not seen[wid]or os.clock()-seen[wid]>15 or not r or r.capDepot~=1 or r.capRecall~=1 then all=false;break end end
+   for _,wid in ipairs(S.ids)do local r=S.reports[wid];if not seen[wid]or os.clock()-seen[wid]>15 or not r or r.capDepot~=1 or r.capRecall~=1 or r.capRedirect~=1 then all=false;break end end
    if all then S.rollout=false;rolloutFiles=nil;save();print("All workers updated")end
   end
   if not S.active then reply(id,m,{status="PAUSE"});return end
@@ -658,6 +658,24 @@ local function handle(id,m)
   assert(j.phase=="READY"or j.phase=="LOADED","Wrong pickup phase")
   assert(C.eq(m.pos,S.docks[j.dock].pos)and not next(stageList(S.docks[j.dock])),"Pickup not physically empty")
   j.phase="LOADED";save();reply(id,m,{status="OK"});return
+ elseif m.kind=="flight_redirect"then
+  assert(m.capRedirect==1 and C.eq(m.target,S.parks[id]),"Recall diversion requires own park")
+  assert(m.pos and C.integer(m.pos.x)and C.integer(m.pos.y)and C.integer(m.pos.z)and C.integer(m.nonce),"Malformed diversion")
+  assert(not (S.depotFlights or {})[id],"Complete local depot flight before diverting")
+  local f=S.flight
+  if f and (f.id~=id or f.nonce~=m.nonce)then reply(id,m,{status="WAIT",detail="Recall lane reserved"});return end
+  -- Same nonce and target are idempotent after a lost response/reboot.
+  if f and f.redirect and C.eq(f.target,m.target)then reply(id,m,{status="OK"});return end
+  assert(not S.lastFlight or S.lastFlight[id]~=m.nonce,"Cannot redirect completed flight")
+  local p=S.parks[id]
+  local fuel=m.fuel=="unlimited"and math.huge or tonumber(m.fuel)or 0
+  local need=math.abs(cruise-m.pos.y)+math.abs(cruise-p.y)+math.abs(m.pos.x-p.x)+math.abs(m.pos.z-p.z)+4
+  if fuel<need then reply(id,m,{status="WAIT",detail="Need fuel for safe recall"});return end
+  local candidate={id=id,nonce=m.nonce,target=p,from=m.pos,redirect=true}
+  for _,localFlight in pairs(S.depotFlights or {})do
+   if globalConflicts(localFlight.row,candidate)then reply(id,m,{status="WAIT",detail="Recall depot row reserved"});return end
+  end
+  S.flight=candidate;save();reply(id,m,{status="OK"});return
  elseif m.kind=="flight"then
   assert(allowedFlight(id,j,m.target),"Destination not in assigned task/dock/park")
   if m.route=="depot"then requestDepot(id,j,m);return end
