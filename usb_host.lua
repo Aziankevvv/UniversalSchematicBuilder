@@ -239,14 +239,27 @@ if cmd=="remote"then
  S.remoteID=id;S.remoteLast=nil;save();print("Pocket remote: "..tostring(id or "OFF").." | Preview unchanged: "..tostring(S.preview or "OFF"));return
 end
 if cmd=="store"or cmd=="condenser"then
- idle();local n=assert(A[2]);for _,d in ipairs(S.docks)do assert(d.name~=n,"Already a dock")end
- C.list(n);local size=peripheral.call(n,"size")
+ -- Sources are not job-owned: only the destination dock and its exact
+ -- manifest are leased. Adding or refreshing a source while stopped cannot
+ -- invalidate the saved worker cursor, inventory contract, or flight lease.
+ assert(not S.active,"Pause and exit the host before registering sources")
+ local n=assert(A[2],"Provide a connected inventory")
+ for _,d in ipairs(S.docks)do assert(d.name~=n,"Already a dock")end
+ local items=C.list(n);local size=peripheral.call(n,"size")
+ local old=S.sources[n]
  if cmd=="condenser"then
   assert(size==84 or size==91,"Unsupported condenser layout")
   assert(size==84 or(A[3]and A[3]:match("^[%w_:./-]+@%d+$")),"MK1 target required")
+  if size==91 then
+   assert(items[1]and C.key(items[1])==A[3],"MK1 target must match the template in slot 1")
+  end
+  assert(not old or old.condenser or not next(S.jobs),"Cannot change a normal source into a condenser during saved jobs")
   S.sources[n]={size=size,condenser=true,target=A[3]}
- else assert(not n:find("condenser",1,true),"Use condenser command");S.sources[n]={size=size}end
- save();return
+ else
+  assert(not n:find("condenser",1,true)and not(old and old.condenser),"Use condenser command")
+  S.sources[n]={size=size}
+ end
+ save();print("Registered source "..n.."; saved jobs and leases kept");return
 end
 if cmd=="rollout"then
  assert(not S.active,"Pause the host before enabling a worker rollout")

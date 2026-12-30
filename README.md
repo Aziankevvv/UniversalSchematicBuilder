@@ -333,3 +333,14 @@ usb_host run
 ```
 
 If returning the fleet, press **D** again after restarting the host. This update changes only the host program; it preserves all projects, active jobs, and worker checkpoints. No worker or Pocket reinstall is necessary. A separate bounded network inbox receives requests while material operations yield, coalesces worker retries, and prioritizes control commands. Loading is processed in small verified increments. A recently silent worker is shown as LINK DELAY before OFFLINE; START still requires a recent valid report. Keep the host, GPS stations, and worker chunks server-loaded. The update cannot wake a powered-off or unloaded Turtle.
+
+### Add supplies during a paused build
+
+Press Q to pause and exit the host, then register an additional material source even if unfinished jobs are checkpointed:
+
+```text
+usb_host condenser projecte:condenser_123 minecraft:coal_block@0
+usb_host run
+```
+
+Use the actual peripheral name. For MK1 the specified target must match slot 1; that slot is never removed. Existing tasks, flight and dock leases are retained. The host must be stopped before changing source rules.
