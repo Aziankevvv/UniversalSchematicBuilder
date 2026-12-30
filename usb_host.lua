@@ -361,6 +361,12 @@ end
 assert(cmd=="run","Unknown command; use help")
 C.modem()
 local seen,replyCache={},{}
+local function workerStatus(id,r)
+ local age=seen[id]and os.clock()-seen[id]or math.huge
+ if age<15 then return tostring(r.status or "READY")end
+ if age<45 then return "LINK DELAY"end
+ return "OFFLINE"
+end
 local rolloutFiles,rolloutRetry
 if S.rollout then
  local ok,w,c=pcall(function()return C.fetch(C.URL.."usb_worker.lua"),C.fetch(C.URL.."usb_common.lua")end)
@@ -384,50 +390,76 @@ end
 local function validateStage(d,slots)
  local list=stageList(d);for i,it in pairs(list)do local w=slots[i];assert(w and C.key(it)==w.key and it.count<=w.count,"Unexpected staging contents: "..d.name.." slot "..i)end;return list
 end
+-- One bounded, verified inventory operation per request. A stalled dock
+-- cannot monopolise the host; physical contents remain the checkpoint.
 local function archive(d)
- local size=peripheral.call(d.name,"size")
+ local l=C.list(d.name);local size=peripheral.call(d.name,"size")
  for i=1,16 do
-  while true do
-   local l=C.list(d.name);local it=l[i];if not it then break end
+  local it=l[i]
+  if it then
    local k=C.key(it);assert(k,"Unsupported NBT item in dock")
    local pos;for j=17,size do local q=l[j];if q and C.key(q)==k and q.count<64 then pos=j;break end end
    if not pos then for j=17,size do if not l[j]then pos=j;break end end end
    assert(pos,"Dock storage full")
    local n=peripheral.call(d.name,"pushItems",d.name,i,it.count,pos);assert(type(n)=="number"and n>0,"Cannot archive dock contents")
    local now=C.list(d.name);assert((now[i]and now[i].count or 0)==it.count-n,"Uncertain archive transfer")
+   return not next(stageList(d))
   end
- end
-end
-local preferred={}
-local function fill(d,slots)
- local l=validateStage(d,slots)
- for i,w in ipairs(slots)do
-  local have=l[i]and l[i].count or 0
-  local sources={};if preferred[w.key]then sources[#sources+1]=preferred[w.key]end
-  sources[#sources+1]=d.name
-  for _,other in ipairs(S.docks)do if other.name~=d.name then sources[#sources+1]=other.name end end
-  for n in pairs(S.sources)do sources[#sources+1]=n end
-  local used={}
-  for _,n in ipairs(sources)do
-   if have>=w.count then break end
-   if not used[n]then
-    used[n]=true;local rule=S.sources[n]or {dock=true}
-    for _,s in ipairs(sourceSlots(n,rule))do
-     if have>=w.count then break end
-     if s.key==w.key then
-      local q=math.min(w.count-have,s.count)
-      local got=peripheral.call(n,"pushItems",d.name,s.slot,q,i)
-      assert(type(got)=="number"and got>=0 and got<=q,"Uncertain inventory transfer")
-      l=validateStage(d,slots);local after=l[i]and l[i].count or 0
-      assert(after==have+got,"Transfer verification failed")
-      have=after;if got>0 then preferred[w.key]=n end
-     end
-    end
-   end
-  end
-  if have<w.count then return false,"Missing "..(w.count-have).." x "..w.key end
  end
  return true
+end
+local preferred,scans={},{}
+local function fill(d,slots)
+ local l=validateStage(d,slots)
+ local i,w,have
+ for j,entry in ipairs(slots)do
+  local n=l[j]and l[j].count or 0
+  if n<entry.count then i,w,have=j,entry,n;break end
+ end
+ if not i then scans[d.name]=nil;return true end
+ local scan=scans[d.name]
+ if not scan or scan.i~=i or scan.key~=w.key then
+  local sources,used={},{}
+  local function add(n)
+   if not n or used[n]then return end
+   local rule=S.sources[n]
+   if rule and rule.condenser and rule.target~=w.key then return end
+   used[n]=true;sources[#sources+1]=n
+  end
+  add(preferred[w.key])
+  for n,r in pairs(S.sources)do if r.condenser and r.target==w.key then add(n)end end
+  add(d.name);for _,other in ipairs(S.docks)do add(other.name)end
+  for n in pairs(S.sources)do add(n)end
+  scan={i=i,key=w.key,sources=sources,next=1};scans[d.name]=scan
+ end
+ -- Bound list calls and transfers per request; resume the scan next time.
+ local checks=0
+ while scan.next<=#scan.sources and checks<4 do
+  local n=scan.sources[scan.next];checks=checks+1
+  local rule=S.sources[n]or {dock=true}
+  for _,entry in ipairs(sourceSlots(n,rule))do
+   if entry.key==w.key then
+    local q=math.min(w.count-have,entry.count)
+    local got=peripheral.call(n,"pushItems",d.name,entry.slot,q,i)
+    assert(type(got)=="number"and got>=0 and got<=q,"Uncertain inventory transfer")
+    l=validateStage(d,slots);local after=l[i]and l[i].count or 0
+    assert(after==have+got,"Transfer verification failed")
+    if got>0 then
+     preferred[w.key]=n
+     if after==w.count then scans[d.name]=nil end
+     local all=true
+     for j,x in ipairs(slots)do if (l[j]and l[j].count or 0)<x.count then all=false;break end end
+     if all then scans[d.name]=nil;return true end
+     return false,"Loading slot "..i.."/"..#slots
+    end
+    -- At most one transfer attempt per request (including a zero transfer).
+    scan.next=scan.next+1;return false,"Loading slot "..i.."/"..#slots
+   end
+  end
+  scan.next=scan.next+1
+ end
+ if scan.next>#scan.sources then scans[d.name]=nil;return false,"Missing "..(w.count-have).." x "..w.key end
+ return false,"Searching for "..w.key
 end
 local function doneCount()
  local n=0;if tasks then for i in pairs(S.done)do n=n+#tasks[i].points end end;return n
@@ -602,7 +634,7 @@ local function handle(id,m)
   assert(j.phase=="PREP"or j.phase=="FILL"or j.phase=="READY","Wrong loading stage")
   local d=S.docks[j.dock]
   assert(S.leases[j.dock]==id,"Dock not owned")
-  if j.phase=="PREP"then archive(d);j.phase="FILL";save()end
+  if j.phase=="PREP"then if not archive(d)then reply(id,m,{status="WAIT",detail="Preparing dock"});return end;j.phase="FILL";scans[d.name]=nil;save()end
   if j.phase=="FILL"then
    local ok,why=fill(d,j.slots)
    if not ok then reply(id,m,{status="WAIT",detail=why});return end
@@ -679,7 +711,7 @@ local function draw(t)
  local per=math.max(1,h-8)
  page=math.max(1,math.min(page,math.ceil(#S.ids/per)))
  for i=1,per do local id=S.ids[(page-1)*per+i];local r=id and(S.reports[id]or {})
-  row(i+5,id and (id.." "..(seen[id]and os.clock()-seen[id]<15 and tostring(r.status or "READY")or"OFFLINE").." "..C.pos(r.pos))or"")
+  row(i+5,id and (id.." "..workerStatus(id,r).." "..C.pos(r.pos))or"")
  end
  row(h-2,"PAGE "..page.."/"..math.ceil(#S.ids/per))
  row(h-1,"[S] START     [P] PAUSE    [N] NEXT",colors.white,colors.blue)
@@ -710,7 +742,7 @@ local function remoteStatus()
    if not j.recalled then working=working+1 end
    local task=tasks and tasks[j.task];if task and r then done=done+math.min(#task.points,math.max(0,tonumber(r.cursor)or 0))end
   end
-  list[#list+1]={id=id,status=fresh and tostring(r.status or "READY"):sub(1,35)or"OFFLINE",phase=j and j.phase or nil}
+  list[#list+1]={id=id,status=workerStatus(id,r):sub(1,35),phase=j and j.phase or nil}
  end
  for _ in pairs(S.leases)do docks=docks+1 end
  local win=windows and windows[S.window or 1];local cx,cz=win and win:match("^(-?%d+):(-?%d+)$")
@@ -759,22 +791,60 @@ local function chatCommand(player,message)
  end)
  if not ok then print("Chat command rejected: "..tostring(e))end
 end
-if USB_TEST then return {handle=accept,state=function()return S end,start=start,chat=chatCommand,view=view}end
-while true do
- local timer=os.startTimer(.5)
- local e,a,b,c,d=os.pullEvent()
- if e=="rednet_message"and c==C.proto then accept(a,b)
- elseif e=="chat_message"then chatCommand(b,c)
- elseif e=="char"then
-  if a:lower()=="s"then start()
-  elseif a:lower()=="p"then S.active=false;save()
-  elseif a:lower()=="d"then depot()
-  elseif a:lower()=="n"then page=page+1;local _,h=term.getSize();if page>math.ceil(#S.ids/math.max(1,h-8))then page=1 end
-  elseif a:lower()=="q"then S.active=false;save();return end
- elseif e=="monitor_touch"and mon then
-  local _,h=mon.getSize();if c==h-1 then if b<=10 then start()elseif b<=24 then S.active=false;save()else page=page+1 end end
- elseif e=="timer"and a==timer then display()end
- os.cancelTimer(timer)
- -- Refresh even during busy message traffic.
- if not _lastDraw or os.clock()-_lastDraw>.5 then _lastDraw=os.clock();display()end
+-- The receiver runs independently while a peripheral call or checkpoint
+-- yields. One pending RPC per worker preserves fairness and prevents a retry
+-- storm. Control events are queued separately and take priority.
+local function newInbox()
+ local queue,pending,controls={},{},{}
+ local B={}
+ function B.push(e,a,b,c,d)
+  if e=="rednet_message"and c==C.proto and type(b)=="table" and b.req and (worker(a)or a==S.preview or a==S.remoteID)then
+   if a==S.remoteID and b.kind=="remote_cmd"then
+    if #controls<64 then controls[#controls+1]={e,a,b,c,d}end
+   else
+    if not pending[a]then queue[#queue+1]=a end
+    pending[a]={e,a,b,c,d}
+   end
+  elseif e=="char"or e=="chat_message"or e=="monitor_touch"then
+   if #controls<64 then controls[#controls+1]={e,a,b,c,d}end
+  end
+ end
+ function B.pop()
+  if #controls>0 then return table.remove(controls,1)end
+  local id=table.remove(queue,1)
+  if id then local m=pending[id];pending[id]=nil;return m end
+ end
+ return B
 end
+if USB_TEST then return {handle=accept,state=function()return S end,start=start,chat=chatCommand,view=view,newInbox=newInbox,workerStatus=workerStatus}end
+local inbox=newInbox()
+local function receive()
+ while true do inbox.push(os.pullEvent())end
+end
+local function dispatch()
+ local lastDraw=-10;local burst=0
+ while true do
+  local packet=inbox.pop()
+  if packet then
+   local e,a,b,c,d=(table.unpack or unpack)(packet,1,5)
+   if e=="rednet_message"then accept(a,b)
+   elseif e=="chat_message"then chatCommand(b,c)
+   elseif e=="char"then
+    if a:lower()=="s"then start()
+    elseif a:lower()=="p"then S.active=false;save()
+    elseif a:lower()=="d"then depot()
+    elseif a:lower()=="n"then page=page+1;local _,h=term.getSize();if page>math.ceil(#S.ids/math.max(1,h-8))then page=1 end
+    elseif a:lower()=="q"then S.active=false;save();return end
+   elseif e=="monitor_touch"and mon then
+    local _,h=mon.getSize();if c==h-1 then if b<=10 then start()elseif b<=24 then S.active=false;save()else page=page+1 end end
+   end
+  end
+  if os.clock()-lastDraw>.5 then lastDraw=os.clock();display()end
+  -- Always yield periodically even with a full queue; all incoming events
+  -- reach the receiver coroutine, including arrivals during inventory calls.
+  if packet then
+   burst=burst+1;if burst>=8 then burst=0;sleep(0)end
+  else burst=0;sleep(.05)end
+ end
+end
+parallel.waitForAny(receive,dispatch)

@@ -17,7 +17,7 @@ else assert(previous(backup),"Missing host or verified backup")end
 if fs.exists(tmp)then assert(matches(tmp,newLen,newHash),"Incomplete depot installer file; inspect before retrying")
 else
  local free=fs.getFreeSpace("/");assert(free=="unlimited"or free>=newLen+1024,"Not enough free space for a reversible update")
- local h,e=http.get("https://raw.githubusercontent.com/Aziankevvv/UniversalSchematicBuilder/main/usb_host.lua",nil,true);assert(h,"Download failed: "..tostring(e))
+ local h,e=http.get("https://raw.githubusercontent.com/Aziankevvv/UniversalSchematicBuilder/4952b6a37f65a127d9010110efd87aaf0de1b712/usb_host.lua",nil,true);assert(h,"Download failed: "..tostring(e))
  local data=h.readAll();h.close()
  assert(#data==newLen and C.hash(data)==newHash and load(data,"@usb_host.lua","t",_ENV),"Downloaded host version does not match this release")
  local f=assert(fs.open(tmp,"wb"));for i=1,#data,8192 do f.write(data:sub(i,i+8191));sleep(0)end;f.close()

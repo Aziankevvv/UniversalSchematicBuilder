@@ -322,3 +322,14 @@ usb_host run
 ```
 
 The host verifies and replaces only its program; all saved projects, jobs, docks, parks, source inventories, remote and preview settings stay intact. Idle parked workers download the verified worker release wirelessly (their normal USB startup is required); assigned legacy workers finish their current task before updating. This avoids resetting active work. Newly updated workers immediately use aligned depot routes for new batches. The rollout turns itself off after all workers report the new capabilities. Do not remove any checkpoint or manually move a worker during an active flight.
+
+### Host network stability update
+
+On a host already running the short-depot release, press **Q**, then run:
+
+```text
+wget run https://raw.githubusercontent.com/Aziankevvv/UniversalSchematicBuilder/main/usb_network_update.lua
+usb_host run
+```
+
+If returning the fleet, press **D** again after restarting the host. This update changes only the host program; it preserves all projects, active jobs, and worker checkpoints. No worker or Pocket reinstall is necessary. A separate bounded network inbox receives requests while material operations yield, coalesces worker retries, and prioritizes control commands. Loading is processed in small verified increments. A recently silent worker is shown as LINK DELAY before OFFLINE; START still requires a recent valid report. Keep the host, GPS stations, and worker chunks server-loaded. The update cannot wake a powered-off or unloaded Turtle.
