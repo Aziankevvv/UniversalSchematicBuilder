@@ -422,7 +422,7 @@ end
 local rolloutFiles,rolloutRetry
 if S.rollout then
  local ok,w,c=pcall(function()return C.fetch(C.URL.."usb_worker.lua"),C.fetch(C.URL.."usb_common.lua")end)
- if ok and load(w)and load(c)and w:find("capDepot=1",1,true)and w:find("capRecall=1",1,true)and w:find("capRedirect=1",1,true)and(not S.voidChest or w:find("capVoid=1",1,true))and(not S.groupMode or w:find("capGroup=1",1,true))and w:find("capNav=1",1,true)and(not next(S.skipItems or {})or w:find("capSkip=1",1,true))then
+ if ok and load(w)and load(c)and w:find("capDepot=1",1,true)and w:find("capRecall=1",1,true)and w:find("capRedirect=1",1,true)and(not S.voidChest or w:find("capVoid=1",1,true))and(not S.groupMode or w:find("capGroup=1",1,true))and w:find("capNav=1",1,true)and w:find("capLoad=1",1,true)and(not next(S.skipItems or {})or w:find("capSkip=1",1,true))then
   rolloutFiles={workerHash=C.hash(w),commonHash=C.hash(c)};rolloutRetry={}
  else print("Worker rollout download unavailable; current jobs preserved")end
 end
@@ -548,6 +548,24 @@ if tasks then
  end
  if changed then save()end
 end
+-- Compute a fresh compact staging manifest from the *actual* worker
+-- inventory, preserving stack boundaries and all exact item metadata.
+local function pickupDeficit(j,cargo)
+ assert(type(cargo)=="table","Missing pickup inventory")
+ local need,left={},{}
+ for _,w in ipairs(j.slots)do need[w.key]=(need[w.key]or 0)+w.count end
+ for k,n in pairs(cargo)do assert(need[k]and C.integer(n)and n>0 and n<=need[k],"Unexpected pickup cargo "..tostring(k));left[k]=n end
+ local slots={}
+ for _,w in ipairs(j.slots)do local have=math.min(left[w.key]or 0,w.count);left[w.key]=(left[w.key]or 0)-have
+  if have<w.count then slots[#slots+1]={key=w.key,count=w.count-have}end
+ end
+ return slots
+end
+local function sameSlots(a,b)
+ if #a~=#b then return false end
+ for i,v in ipairs(a)do if v.key~=b[i].key or v.count~=b[i].count then return false end end
+ return true
+end
 local function filteredManifest(j)
  local slots,amounts={},{};local changed=false
  for _,w in ipairs(j.slots)do if ignored(w.key)then changed=true else slots[#slots+1]=w end end
@@ -629,7 +647,7 @@ end
 local function newWave()
  if not S.groupMode or S.wave or next(S.jobs)or not tasks or cruise>=255 then return end
  for _,id in ipairs(S.ids)do
-  local r=S.reports[id];if not S.ready[id]or not r or r.capGroup~=1 or(next(S.skipItems or {})and r.capSkip~=1)or not seen[id]or os.clock()-seen[id]>15 then return end
+  local r=S.reports[id];if not S.ready[id]or not r or r.capGroup~=1 or r.capLoad~=1 or(next(S.skipItems or {})and r.capSkip~=1)or not seen[id]or os.clock()-seen[id]>15 then return end
  end
  local members,strips={},{};local i=1;local sx,sz,px,pz=0,0,0,0
  local minx,maxx,minz,maxz=math.huge,-math.huge,math.huge,-math.huge
@@ -726,7 +744,7 @@ local function ownsStrip(j,p)
 end
 local function allocate(id,m)
  if not S.active or not tasks or S.drain then return nil end
- if next(S.skipItems or {})and m.capSkip~=1 then return nil end
+ if m.capLoad~=1 or next(S.skipItems or {})and m.capSkip~=1 then return nil end
  assert(not S.place.repair or m.capRepair==1,"Update worker for repair mode")
  assert(P.version~="USB2"or m.capPlan==2,"Update worker for extended block plan")
  advanceWindow();if S.finished or not S.active then return nil end
@@ -837,7 +855,7 @@ local function handle(id,m)
  if id==S.remoteID and (m.kind=="remote_view"or m.kind=="remote_cmd")then remoteRequest(id,m);return end
  if not worker(id)then return end
  seen[id]=os.clock()
- if m.pos then S.reports[id]={pos=m.pos,status=m.status or m.kind,fuel=m.fuel,cursor=m.cursor,capRepair=m.capRepair,capPlan=m.capPlan,capDepot=m.capDepot,capRecall=m.capRecall,capRedirect=m.capRedirect,capVoid=m.capVoid,capGroup=m.capGroup,capNav=m.capNav,capSkip=m.capSkip}end
+ if m.pos then S.reports[id]={pos=m.pos,status=m.status or m.kind,fuel=m.fuel,cursor=m.cursor,capRepair=m.capRepair,capPlan=m.capPlan,capDepot=m.capDepot,capRecall=m.capRecall,capRedirect=m.capRedirect,capVoid=m.capVoid,capGroup=m.capGroup,capNav=m.capNav,capSkip=m.capSkip,capLoad=m.capLoad}end
  if m.kind=="register"then
   assert(not S.jobs[id],"Worker has saved active job; preserve its state")
   if S.autoPark and not S.ready[id] and not S.active and not C.eq(m.pos,S.parks[id])then
@@ -856,7 +874,7 @@ local function handle(id,m)
   print("Worker "..id.." update: "..tostring(m.status));reply(id,m,{status="OK"});return
  end
  if m.kind=="poll"then
-  if rolloutFiles and C.eq(m.pos,S.parks[id])and (not j and not m.task or j and j.recalled and m.task==j.task and m.capNav==1)and (m.capDepot~=1 or m.capRecall~=1 or m.capRedirect~=1 or(S.voidChest and m.capVoid~=1)or(S.groupMode and m.capGroup~=1)or m.capNav~=1 or(next(S.skipItems or {})and m.capSkip~=1))then
+  if rolloutFiles and C.eq(m.pos,S.parks[id])and (not j and not m.task or j and j.recalled and m.task==j.task and m.capNav==1)and (m.capDepot~=1 or m.capRecall~=1 or m.capRedirect~=1 or(S.voidChest and m.capVoid~=1)or(S.groupMode and m.capGroup~=1)or m.capNav~=1 or m.capLoad~=1 or(next(S.skipItems or {})and m.capSkip~=1))then
    if not rolloutRetry[id]or os.clock()>=rolloutRetry[id]then
     rolloutRetry[id]=os.clock()+10
     reply(id,m,{status="UPDATE",workerHash=rolloutFiles.workerHash,commonHash=rolloutFiles.commonHash})
@@ -865,7 +883,7 @@ local function handle(id,m)
   end
   if rolloutFiles then
    local all=true
-   for _,wid in ipairs(S.ids)do local r=S.reports[wid];if not seen[wid]or os.clock()-seen[wid]>15 or not r or r.capDepot~=1 or r.capRecall~=1 or r.capRedirect~=1 or(S.voidChest and r.capVoid~=1)or(S.groupMode and r.capGroup~=1)or r.capNav~=1 or(next(S.skipItems or {})and r.capSkip~=1)then all=false;break end end
+   for _,wid in ipairs(S.ids)do local r=S.reports[wid];if not seen[wid]or os.clock()-seen[wid]>15 or not r or r.capDepot~=1 or r.capRecall~=1 or r.capRedirect~=1 or(S.voidChest and r.capVoid~=1)or(S.groupMode and r.capGroup~=1)or r.capNav~=1 or r.capLoad~=1 or(next(S.skipItems or {})and r.capSkip~=1)then all=false;break end end
    if all then S.rollout=false;rolloutFiles=nil;save();print("All workers updated")end
   end
   if not S.active then reply(id,m,{status="PAUSE"});return end
@@ -979,6 +997,10 @@ local function handle(id,m)
    end
    j.depotCruise=depot.level;save()
   end
+  if j.repackOnStage then
+   assert(C.eq(m.pos,S.parks[id]),"Restage after pickup recall requires own park")
+   j.repackOnStage=nil;j.phase="PREP";scans[d.name]=nil;save()
+  end
   local slots,amounts,changed=filteredManifest(j)
   if changed then
    if m.capSkip~=1 then reply(id,m,{status="WAIT",detail="Update worker for ignored material"});return end
@@ -1002,10 +1024,38 @@ local function handle(id,m)
    j.phase="READY";save()
   end
   reply(id,m,{status="OK",slots=j.slots,amounts=j.amounts,dock=j.dock,dockPos=d.pos,depotCruise=j.depotCruise});return
+ elseif m.kind=="pickup_abort"then
+  assert(m.capLoad==1 and j.phase=="READY"and m.cursor==0 and type(m.cargo)=="table"and not next(m.cargo),"Pickup recall requires empty cargo")
+  local d=S.docks[j.dock];assert(S.leases[j.dock]==id and C.eq(m.pos,d.pos),"Pickup recall requires leased dock")
+  j.repackOnStage=true;j.pickupRepair=nil;scans[d.name]=nil;save();reply(id,m,{status="OK"});return
+ elseif m.kind=="pickup_reconcile"then
+  assert(m.capLoad==1 and j.phase=="READY"and m.cursor==0 and C.integer(m.nonce)and m.nonce>0,"Invalid pickup repair")
+  local d=S.docks[j.dock];assert(S.leases[j.dock]==id and C.eq(m.pos,d.pos),"Pickup repair requires leased dock")
+  assert(not airFor(id)and not (S.depotFlights or {})[id],"Pickup flight still reserved")
+  local slots=pickupDeficit(j,m.cargo)
+  local r=j.pickupRepair
+  if not r or r.nonce~=m.nonce then
+   assert(not r or m.nonce>r.nonce,"Stale pickup repair")
+   r={nonce=m.nonce,phase="PREP",slots=slots};j.pickupRepair=r;scans[d.name]=nil;save()
+  else assert(sameSlots(r.slots,slots),"Pickup inventory changed during repair")end
+  if r.phase=="PREP"then
+   if not archive(d)then reply(id,m,{status="WAIT",detail="Returning surplus dock cargo"});return end
+   r.phase="FILL";scans[d.name]=nil;save()
+  end
+  if r.phase=="FILL"then
+   local ok,why=fill(d,r.slots);if not ok then reply(id,m,{status="WAIT",detail=why});return end
+   r.phase="READY";save()
+  end
+  reply(id,m,{status="OK"});return
  elseif m.kind=="loaded"then
   assert(j.phase=="READY"or j.phase=="LOADED","Wrong pickup phase")
-  assert(C.eq(m.pos,S.docks[j.dock].pos)and not next(stageList(S.docks[j.dock])),"Pickup not physically empty")
-  j.phase="LOADED";save();reply(id,m,{status="OK"});return
+  local d=S.docks[j.dock]
+  assert(C.eq(m.pos,d.pos)and S.leases[j.dock]==id,"Pickup requires leased dock")
+  if m.capLoad==1 then
+   assert(#pickupDeficit(j,m.cargo)==0,"Pickup manifest incomplete")
+   if j.phase=="READY"and not archive(d)then reply(id,m,{status="WAIT",detail="Returning surplus dock cargo"});return end
+  else assert(not next(stageList(d)),"Pickup not physically empty")end
+  j.pickupRepair=nil;j.phase="LOADED";save();reply(id,m,{status="OK"});return
  elseif m.kind=="flight_redirect"then
   assert(m.capRedirect==1 and C.eq(m.target,S.parks[id]),"Recall diversion requires own park")
   assert(m.pos and C.integer(m.pos.x)and C.integer(m.pos.y)and C.integer(m.pos.z)and C.integer(m.nonce),"Malformed diversion")
@@ -1171,6 +1221,7 @@ local function start()
   if not S.ready[id]or not seen[id]or os.clock()-seen[id]>15 then local reason="Wait for worker "..id;print(reason);return false,reason end
   local r=S.reports[id]or {}
   if (S.place.repair and r.capRepair~=1)or(P.version=="USB2"and r.capPlan~=2)then local reason="Update worker "..id.." before starting";print(reason);return false,reason end
+  if r.capLoad~=1 then local reason="Update worker "..id.." for exact pickup before START";print(reason);return false,reason end
  end
  if S.groupMode and not next(S.jobs)and cruise>=255 then local reason="Group mode requires cruise below Y255";print(reason);return false,reason end
  S.drain=nil;for _,j in pairs(S.jobs)do j.recalled=nil end;S.active=true;S.controlEpoch=(S.controlEpoch or 0)+1;save();pushControl();return true,"Started"

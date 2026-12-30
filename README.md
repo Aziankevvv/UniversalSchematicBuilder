@@ -403,3 +403,7 @@ Parked **idle** workers update centrally; older assigned workers still follow th
 ### Repairing an old loading route
 
 For a parked worker with an old saved loading job and no depot Y, install the route update on the host and that worker. The worker refreshes the dock reservation before moving. Staged materials remain in storage, and the task and cursor are preserved. If the assigned row is busy, the worker waits at its park; no high detour is used.
+
+### Exact loading and automatic surplus recovery
+
+With all workers parked, exit the host dashboard, install `usb_pickup_update.lua`, run `usb_host rollout on`, then `usb_host run`. Wait for the worker rollout to complete before START. Every pickup is bounded by the missing quantity of its individual item key. Excess cargo is returned to its reserved loading chest and preserved; the host stages the exact remaining items. Items are never voided by this recovery. If a legacy worker is stuck at its assigned chest in PICKUP, stop its program and use `usb_pickup_worker_update.lua` on that stationary worker, then resume it.

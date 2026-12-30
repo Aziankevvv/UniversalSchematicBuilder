@@ -33,7 +33,7 @@ end
 
 local function rpc(kind,extra,host)
  req=req+1;local token=tostring(my)..":"..tostring(os.epoch and os.epoch("utc")or os.clock())..":"..req
- local m={kind=kind,req=token,pos=P,capRepair=1,capPlan=2,capDepot=1,capRecall=1,capRedirect=1,capVoid=1,capGroup=1,capNav=1,capSkip=1,capRoute=1,status=S and S.status or "SETUP",task=S and S.job and S.job.task,fuel=turtle.getFuelLevel(),limit=turtle.getFuelLimit(),cursor=S and S.cursor or 0}
+ local m={kind=kind,req=token,pos=P,capRepair=1,capPlan=2,capDepot=1,capRecall=1,capRedirect=1,capVoid=1,capGroup=1,capNav=1,capSkip=1,capRoute=1,capLoad=1,status=S and S.status or "SETUP",task=S and S.job and S.job.task,fuel=turtle.getFuelLevel(),limit=turtle.getFuelLimit(),cursor=S and S.cursor or 0}
  for k,v in pairs(extra or {})do m[k]=v end
  rednet.send(host or S.host,m,C.proto)
  local untilAt=os.clock()+4
@@ -98,7 +98,7 @@ local function waitRpc(k,extra)
   local r=rpc(k,extra)
    if k=="flight"then if r.status=="RECALL"and S.travel and S.travel.route=="spread"then return r end;divertFlight()end
    if recallRequested and k:match("^group_")and k~="group_assembled"and k~="group_probe"and k~="group_probe_done"then return {status="RECALL"}end
-   if recallRequested and ((k=="stage"and C.eq(P,S.park))or(k=="return"and r.status~="OK"))then return {status="RECALL"}end
+   if recallRequested and ((k=="stage"and C.eq(P,S.park))or k=="pickup_reconcile"or(k=="return"and r.status~="OK"))then return {status="RECALL"}end
   if r.status=="OK"or r.status=="GO"or r.status=="FINISHED"then return r end
   if r.status=="ERROR"then set("BLOCKED: "..tostring(r.detail));sleep(2)
   else set((r.status=="PAUSE"and "PAUSED by host"or tostring(r.detail or r.status)));sleep(1)end
@@ -192,26 +192,77 @@ local function travel(target,depotLevel,spread)
  gpscheck();assert(C.eq(P,target),"Flight GPS mismatch");S.travel.arrived=true;save()
  waitRpc("flight_done",{nonce=nonce,route=S.travel.route});S.travel=nil;save()
 end
+-- Repair pickup imbalances without discarding materials or guessing slots.
+-- The intent survives an interruption before any surplus is returned.
+local function pickupRepair()
+ if not S.pickupRepair then S.pickupSeq=(S.pickupSeq or 0)+1;S.pickupRepair=S.pickupSeq;save()end
+end
+local function recallPickup(j)
+ gpscheck();assert(C.eq(P,j.dockPos),"Pickup recall requires assigned dock")
+ -- Return all unconsumed pickup cargo to the reserved chest, not to void.
+ for i=1,16 do
+  turtle.select(i)
+  while turtle.getItemCount(i)>0 do
+   control();local before=turtle.getItemCount(i);turtle.dropDown()
+   if turtle.getItemCount(i)>=before then set("Waiting for space to return pickup");sleep(1)end
+  end
+ end
+ waitRpc("pickup_abort",{cargo=inv()})
+ j.forceRestage=true;S.pickupRepair=nil
+ S.recalled={resume="TO_DOCK",level=j.depotCruise};S.phase="RECALL";save()
+ return false
+end
 local function pickupExpected(j)
  local need={};for _,w in ipairs(j.slots)do need[w.key]=(need[w.key]or 0)+w.count end
  while true do
-  local got=inv();for k,n in pairs(got)do assert(need[k]and n<=need[k],"Unexpected pickup item "..k)end
-  if equal(got,need)then return end
-  control();local slot
-  -- Pick only into an empty or matching, non-full slot; the chest's exact
-  -- staged manifest is validated by host. If stack boundaries get merged,
-  -- actual inventory totals (not call count) remain authoritative.
-  for i=1,16 do if turtle.getItemCount(i)==0 then slot=i;break end end
-  if not slot then
-   for i=1,16 do local it=turtle.getItemDetail(i);local k=C.key(it);if k and (need[k]or 0)>(got[k]or 0)and turtle.getItemSpace(i)>0 then slot=i;break end end
+  control()
+  if recallRequested then return recallPickup(j)end
+  local got=inv()
+  for k,n in pairs(got)do
+   local extra=n-(need[k]or 0)
+   if extra>0 then
+    pickupRepair()
+    for i=16,1,-1 do
+     if extra<=0 then break end
+     local it=turtle.getItemDetail(i)
+     if C.key(it)==k then
+      control();gpscheck();assert(C.eq(P,j.dockPos),"Return surplus only at assigned dock")
+      turtle.select(i);local before=turtle.getItemCount(i)
+      turtle.dropDown(math.min(extra,before))
+      local q=before-turtle.getItemCount(i);assert(q>=0,"Uncertain surplus return")
+      extra=extra-q
+      if q==0 then set("Waiting for space to return excess "..k);sleep(1)end
+     end
+    end
+   end
   end
-  assert(slot,"Inventory full before manifest complete")
-  turtle.select(slot)
-  -- Suck no more than the remaining total. If the next item fills a slot,
-  -- its exact name and quantity are checked immediately before doing more.
-  local remaining=0;for k,n in pairs(need)do remaining=remaining+math.max(0,n-(got[k]or 0))end
-  local ok=turtle.suckDown(math.min(64,remaining,turtle.getItemSpace(slot)))
-  if not ok then set("Waiting for exact staged cargo");sleep(1)end
+  got=inv()
+  local surplus=false;for k,n in pairs(got)do if n>(need[k]or 0)then surplus=true;break end end
+  if surplus then sleep(1)
+  elseif S.pickupRepair then
+   -- The host knows the actual remaining manifest and re-stages it in the
+   -- owned dock. This also recovers a pickup that ran out of staged stock.
+   gpscheck();assert(C.eq(P,j.dockPos),"Pickup repair requires assigned dock")
+   local r=waitRpc("pickup_reconcile",{nonce=S.pickupRepair,cargo=got})
+   if r.status=="RECALL"then return recallPickup(j)end
+   S.pickupRepair=nil;save()
+  elseif equal(got,need)then return true
+  else
+   control()
+   local want;for _,w in ipairs(j.slots)do if (got[w.key]or 0)<need[w.key]then want=w.key;break end end
+   assert(want,"Missing pickup manifest key")
+   local slot
+   for i=1,16 do local it=turtle.getItemDetail(i);if C.key(it)==want and turtle.getItemSpace(i)>0 then slot=i;break end end
+   if not slot then for i=1,16 do if turtle.getItemCount(i)==0 then slot=i;break end end end
+   if not slot then pickupRepair();set("Rechecking full pickup inventory");sleep(1)
+   else
+    turtle.select(slot)
+    -- Limit the request to this key's deficit, never the sum of all deficits.
+    local q=math.min(64,need[want]-(got[want]or 0),turtle.getItemSpace(slot))
+    local ok=turtle.suckDown(q)
+    if not ok or equal(got,inv())then pickupRepair();set("Rechecking missing staged cargo");sleep(1)end
+   end
+  end
  end
 end
 local function refuel(j)
@@ -625,7 +676,7 @@ local function runJob()
   end
   if r.slots and r.amounts then j.slots=r.slots;j.amounts=r.amounts end
   if r.dock and r.dockPos then j.dock=r.dock;j.dockPos=r.dockPos;j.depotCruise=r.depotCruise end
-  j.skipVersion=ignoredVersion;save();return true
+  j.skipVersion=ignoredVersion;j.forceRestage=nil;save();return true
  end
  if S.phase=="STAGE"then
   local r=waitRpc("stage",{routeRepair=not j.depotCruise and C.eq(P,S.park)and S.cursor==0 and empty()});if r.status=="RECALL"then assert(maybeRecall("STAGE"));return end
@@ -633,7 +684,7 @@ local function runJob()
  end
  if S.phase=="TO_DOCK"then
   if C.eq(P,S.park)and maybeRecall("TO_DOCK")then return end
-  if not S.travel and C.eq(P,S.park)and (not j.depotCruise or skipSupported and j.skipVersion~=ignoredVersion)then
+  if not S.travel and C.eq(P,S.park)and (j.forceRestage or not j.depotCruise or skipSupported and j.skipVersion~=ignoredVersion)then
    local r=waitRpc("stage",{routeRepair=not j.depotCruise and S.cursor==0 and empty()});if r.status=="RECALL"then assert(maybeRecall("TO_DOCK"));return end
    if not applyStage(r)then return end
   end
@@ -641,9 +692,8 @@ local function runJob()
  end
  if S.phase=="PICKUP"then
   gpscheck();assert(C.eq(P,j.dockPos),"Interrupted pickup not at dock")
-  if empty()and maybeRecall("TO_DOCK",j.depotCruise)then return end
-  pickupExpected(j)
-  waitRpc("loaded");S.phase="REFUEL";save()
+  if not pickupExpected(j)then return end
+  waitRpc("loaded",{cargo=inv()});S.pickupRepair=nil;S.phase="REFUEL";save()
  end
  if S.phase=="REFUEL"then
   refuel(j);S.phase=j.group and "ASSEMBLE"or"FIRST";save()

@@ -25,7 +25,7 @@ for _,v in ipairs(versions)do if matches("usb_worker.lua",v[1],v[2])then valid=t
 assert(valid and (matches("usb_common.lua",commonOldLen,commonOldHash)or matches("usb_common.lua",newCommonLen,newCommonHash)),"Unexpected release; no files changed")
 for _,p in ipairs({"usb_worker.lua","usb_common.lua"})do assert(not fs.exists(p..".new")and not fs.exists(p..".bak"),"Existing update staging/backup; reboot first")end
 local free=fs.getFreeSpace("/");assert(free=="unlimited"or free>=newWorkerLen+newCommonLen+1024,"Insufficient disk space")
-local release="https://raw.githubusercontent.com/Aziankevvv/UniversalSchematicBuilder/main/"
+local release="https://raw.githubusercontent.com/Aziankevvv/UniversalSchematicBuilder/2258d16e9caa9935de29417d8ce4e689ff3d2dfd/"
 local w=C.fetch(release.."usb_worker.lua");local c=C.fetch(release.."usb_common.lua")
 assert(#w==newWorkerLen and C.hash(w)==newWorkerHash and load(w,"@usb_worker.lua","t",_ENV),"Worker download mismatch")
 assert(#c==newCommonLen and C.hash(c)==newCommonHash and load(c,"@usb_common.lua","t",_ENV),"Common download mismatch")
