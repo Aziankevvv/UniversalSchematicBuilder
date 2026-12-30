@@ -192,7 +192,7 @@ end
 if cmd=="help"then help();return end
 assert(S,"Run usb_host setup first")
 local function idle()
- assert(not S.active and not next(S.jobs)and not S.flight and not next(S.airFlights or {}) and not next(S.depotFlights or {}) and not next(S.leases),"Pause; all active jobs must finish and workers park")
+ assert(not S.active and not next(S.jobs)and not S.flight and not next(S.airFlights or {}) and not next(S.localProbes or {}) and not next(S.depotFlights or {}) and not next(S.leases),"Pause; all active jobs must finish and workers park")
 end
 if cmd=="parkauto"then
  idle();assert(not next(S.ready)and not S.confirmed,"Cannot remap a registered or confirmed fleet")
@@ -407,11 +407,17 @@ end
 local rolloutFiles,rolloutRetry
 if S.rollout then
  local ok,w,c=pcall(function()return C.fetch(C.URL.."usb_worker.lua"),C.fetch(C.URL.."usb_common.lua")end)
- if ok and load(w)and load(c)and w:find("capDepot=1",1,true)and w:find("capRecall=1",1,true)and w:find("capRedirect=1",1,true)and(not S.voidChest or w:find("capVoid=1",1,true))and(not S.groupMode or w:find("capGroup=1",1,true))then
+ if ok and load(w)and load(c)and w:find("capDepot=1",1,true)and w:find("capRecall=1",1,true)and w:find("capRedirect=1",1,true)and(not S.voidChest or w:find("capVoid=1",1,true))and(not S.groupMode or w:find("capGroup=1",1,true))and w:find("capNav=1",1,true)then
   rolloutFiles={workerHash=C.hash(w),commonHash=C.hash(c)};rolloutRetry={}
  else print("Worker rollout download unavailable; current jobs preserved")end
 end
-local function reply(id,m,v)v.req=m.req;v.kind="reply";v.active=S.active;v.recall=S.drain==true;v.capRedirect=1;v.groupCancelled=S.wave and S.wave.cancelled==true or false;v.groupHold=S.wave and not S.wave.cancelled and S.wave.probePending and S.wave.probePending~=id or false;rednet.send(id,v,C.proto)end
+local function reply(id,m,v)v.req=m.req;v.kind="reply";v.active=S.active;v.recall=S.drain==true;v.capRedirect=1;v.capNav=1;v.controlEpoch=S.controlEpoch or 0;v.groupCancelled=S.wave and S.wave.cancelled==true or false;v.groupHold=S.wave and not S.wave.cancelled and S.wave.probePending and S.wave.probePending~=id or false;rednet.send(id,v,C.proto)end
+local function pushControl()
+ -- The normal request/response path remains the fallback if a Turtle is
+ -- unloaded or misses the broadcast. The epoch prevents a stale reply
+ -- from undoing a newer DEPOT/START control signal.
+ if rednet.broadcast then pcall(rednet.broadcast,{kind="control",controlEpoch=S.controlEpoch or 0,recall=S.drain==true,capRedirect=1,capNav=1,groupCancelled=S.wave and S.wave.cancelled==true or false},C.proto)end
+end
 local function worker(id)return S.parks[id]~=nil end
 local function freeDock(id,short)
  if short and depot and depot.rows[id]then
@@ -659,8 +665,21 @@ local function airOverlap(a,b)
   if x[1]<=y[2]and y[1]<=x[2]and x[3]<=y[4]and y[3]<=x[4]and x[5]<=y[6]and y[5]<=x[6]then return true end
  end end;return false
 end
+local function probeAirConflict(probe,f)
+ local boxes=airBoxes(f);if not boxes then return true end
+ local p=probe.pos
+ for _,b in ipairs(boxes)do
+  if p.x-1<=b[2]and b[1]<=p.x+1 and p.y>=b[3]and p.y<=b[4]and p.z-1<=b[6]and b[5]<=p.z+1 then return true end
+ end;return false
+end
 local function airConflict(candidate,id)
- for _,f in ipairs(airList())do if f.id~=id and airOverlap(candidate,f)then return true end end;return false
+ for _,f in ipairs(airList())do if f.id~=id and airOverlap(candidate,f)then return true end end
+ for wid,p in pairs(S.localProbes or {})do if wid~=id and probeAirConflict(p,candidate)then return true end end
+ return false
+end
+local function ownsStrip(j,p)
+ local b=tasks[j.task].points[1]
+ return p and C.integer(p.x)and C.integer(p.y)and C.integer(p.z)and p.x==b.x and math.floor(p.z/16)==math.floor(b.z/16)and p.y>=1 and p.y<=cruise-1
 end
 local function allocate(id,m)
  if not S.active or not tasks or S.drain then return nil end
@@ -773,7 +792,7 @@ local function handle(id,m)
  if id==S.remoteID and (m.kind=="remote_view"or m.kind=="remote_cmd")then remoteRequest(id,m);return end
  if not worker(id)then return end
  seen[id]=os.clock()
- if m.pos then S.reports[id]={pos=m.pos,status=m.status or m.kind,fuel=m.fuel,cursor=m.cursor,capRepair=m.capRepair,capPlan=m.capPlan,capDepot=m.capDepot,capRecall=m.capRecall,capRedirect=m.capRedirect,capVoid=m.capVoid,capGroup=m.capGroup}end
+ if m.pos then S.reports[id]={pos=m.pos,status=m.status or m.kind,fuel=m.fuel,cursor=m.cursor,capRepair=m.capRepair,capPlan=m.capPlan,capDepot=m.capDepot,capRecall=m.capRecall,capRedirect=m.capRedirect,capVoid=m.capVoid,capGroup=m.capGroup,capNav=m.capNav}end
  if m.kind=="register"then
   assert(not S.jobs[id],"Worker has saved active job; preserve its state")
   if S.autoPark and not S.ready[id] and not S.active and not C.eq(m.pos,S.parks[id])then
@@ -792,7 +811,7 @@ local function handle(id,m)
   print("Worker "..id.." update: "..tostring(m.status));reply(id,m,{status="OK"});return
  end
  if m.kind=="poll"then
-  if rolloutFiles and not j and not m.task and C.eq(m.pos,S.parks[id])and (m.capDepot~=1 or m.capRecall~=1 or m.capRedirect~=1 or(S.voidChest and m.capVoid~=1)or(S.groupMode and m.capGroup~=1))then
+  if rolloutFiles and C.eq(m.pos,S.parks[id])and (not j and not m.task or j and j.recalled and m.task==j.task and m.capNav==1)and (m.capDepot~=1 or m.capRecall~=1 or m.capRedirect~=1 or(S.voidChest and m.capVoid~=1)or(S.groupMode and m.capGroup~=1)or m.capNav~=1)then
    if not rolloutRetry[id]or os.clock()>=rolloutRetry[id]then
     rolloutRetry[id]=os.clock()+10
     reply(id,m,{status="UPDATE",workerHash=rolloutFiles.workerHash,commonHash=rolloutFiles.commonHash})
@@ -801,7 +820,7 @@ local function handle(id,m)
   end
   if rolloutFiles then
    local all=true
-   for _,wid in ipairs(S.ids)do local r=S.reports[wid];if not seen[wid]or os.clock()-seen[wid]>15 or not r or r.capDepot~=1 or r.capRecall~=1 or r.capRedirect~=1 or(S.voidChest and r.capVoid~=1)or(S.groupMode and r.capGroup~=1)then all=false;break end end
+   for _,wid in ipairs(S.ids)do local r=S.reports[wid];if not seen[wid]or os.clock()-seen[wid]>15 or not r or r.capDepot~=1 or r.capRecall~=1 or r.capRedirect~=1 or(S.voidChest and r.capVoid~=1)or(S.groupMode and r.capGroup~=1)or r.capNav~=1 then all=false;break end end
    if all then S.rollout=false;rolloutFiles=nil;save();print("All workers updated")end
   end
   if not S.active then reply(id,m,{status="PAUSE"});return end
@@ -819,7 +838,7 @@ local function handle(id,m)
  assert(j and m.task==j.task,"No matching active task")
  if m.kind=="recall_parked"then
   assert(m.capRecall==1 and C.eq(m.pos,S.parks[id]),"Recall requires exact assigned park")
-  assert(not airFor(id)and not (S.depotFlights or {})[id]and not (S.wave and (S.wave.spread or {})[id]),"Recall flight still reserved")
+  assert(not airFor(id)and not (S.depotFlights or {})[id]and not (S.wave and (S.wave.spread or {})[id])and not (S.localProbes or {})[id],"Recall flight still reserved")
   assert(C.integer(m.cursor)and m.cursor>=0 and m.cursor<=#tasks[j.task].points,"Invalid recall cursor")
   -- Idempotent after a lost final ACK. No task cursor, stock, or lease is discarded.
   if S.drain then j.recalled=true;save();finishRecall()end
@@ -877,6 +896,28 @@ local function handle(id,m)
    if not w.backReady[id]then w.backReady[id]=true;if w.stage==6 and waveAll(w.backReady)then w.stage=7 end;save()end
    reply(id,m,w.stage>=7 and {status="GO"}or{status="WAIT",detail="Assembling return formation"});return
   end
+ elseif m.kind=="nav_probe"then
+  assert(m.capNav==1 and C.integer(m.nonce)and ownsStrip(j,m.origin),"Invalid local GPS probe origin")
+  S.localProbes=S.localProbes or {}
+  local old=S.localProbes[id]
+  if old then
+   assert(old.nonce==m.nonce and C.eq(old.pos,m.origin),"Local GPS probe journal changed")
+   reply(id,m,{status="OK"});return
+  end
+  assert(C.eq(m.pos,m.origin)and not airFor(id)and not (S.depotFlights or {})[id]and not (S.wave and (S.wave.spread or {})[id]),"Local GPS probe must start within owned strip")
+  local probe={pos=m.origin,nonce=m.nonce}
+  for _,other in pairs(S.localProbes)do
+   if other.pos.y==probe.pos.y and math.abs(other.pos.x-probe.pos.x)+math.abs(other.pos.z-probe.pos.z)<=2 then reply(id,m,{status="WAIT",detail="Nearby GPS calibration"});return end
+  end
+  for _,f in ipairs(airList())do if probeAirConflict(probe,f)then reply(id,m,{status="WAIT",detail="GPS probe near flight corridor"});return end end
+  for _,f in pairs(S.wave and S.wave.spread or {})do if probeAirConflict(probe,f)then reply(id,m,{status="WAIT",detail="GPS probe near group approach"});return end end
+  S.localProbes[id]=probe;save();reply(id,m,{status="OK"});return
+ elseif m.kind=="nav_probe_done"then
+  S.lastNavProbe=S.lastNavProbe or {}
+  if S.lastNavProbe[id]==m.nonce then reply(id,m,{status="OK"});return end
+  local p=assert((S.localProbes or {})[id],"No local GPS probe reserved")
+  assert(p.nonce==m.nonce and C.eq(m.pos,p.pos),"Local GPS probe did not return to exact origin")
+  S.localProbes[id]=nil;S.lastNavProbe[id]=m.nonce;save();reply(id,m,{status="OK"});return
  elseif m.kind=="stage"then
   if S.drain and m.capRecall==1 and C.eq(m.pos,S.parks[id])then reply(id,m,{status="WAIT",detail="Recall to park"});return end
   assert(j.phase=="PREP"or j.phase=="FILL"or j.phase=="READY","Wrong loading stage")
@@ -896,7 +937,13 @@ local function handle(id,m)
  elseif m.kind=="flight_redirect"then
   assert(m.capRedirect==1 and C.eq(m.target,S.parks[id]),"Recall diversion requires own park")
   assert(m.pos and C.integer(m.pos.x)and C.integer(m.pos.y)and C.integer(m.pos.z)and C.integer(m.nonce),"Malformed diversion")
-  assert(not (S.depotFlights or {})[id],"Complete local depot flight before diverting")
+  assert(not (S.depotFlights or {})[id]and not (S.localProbes or {})[id],"Complete local flight/probe before diverting")
+  local spread=S.wave and (S.wave.spread or {})[id]
+  if spread then
+   assert(m.capNav==1 and S.wave.cancelled and spread.nonce==m.nonce,"Cannot redirect active group approach")
+   S.wave.spread[id]=nil
+   airSet(id,{id=id,nonce=m.nonce,from=m.pos,target=m.pos,waiting=true,redirect=true});save()
+  end
   if spreadPending()then reply(id,m,{status="WAIT",detail="Clearing short group approach routes"});return end
   if S.wave and S.wave.probe then reply(id,m,{status="WAIT",detail="Group GPS probe reserved"});return end
   local f=airFor(id)
@@ -935,20 +982,22 @@ local function handle(id,m)
    local first=tasks[j.task].points[1]
    local outbound=w.stage==4 and j.phase=="ASSEMBLED"and C.eq(m.pos,groupTarget(id,3))and C.eq(m.target,C.xyz(first.x,cruise-1,first.z))
    local last=tasks[j.task].points[#tasks[j.task].points]
-   local inbound=w.stage==6 and j.phase=="BUILD"and m.cursor==#tasks[j.task].points and C.eq(m.pos,C.xyz(last.x,last.y+1,last.z))and C.eq(m.target,groupTarget(id,6))
+   local originOK=C.eq(m.pos,C.xyz(last.x,last.y+1,last.z))or(m.capNav==1 and ownsStrip(j,m.pos)and m.pos.y==cruise-1)
+   local inbound=w.stage==6 and j.phase=="BUILD"and m.cursor==#tasks[j.task].points and originOK and C.eq(m.target,groupTarget(id,6))
    assert(outbound or inbound,"Not at reserved approach origin")
    if anyAir()or w.probe or next(S.depotFlights or {})then reply(id,m,{status="WAIT",detail="Waiting for clear group approach"});return end
    local candidate={id=id,nonce=m.nonce,from=m.pos,target=m.target}
    for _,other in pairs(w.spread)do
     if overlaps(candidate,other)then reply(id,m,{status="WAIT",detail="Nearby group flight corridor"});return end
    end
+   for _,probe in pairs(S.localProbes or {})do if probeAirConflict(probe,candidate)then reply(id,m,{status="WAIT",detail="Nearby GPS calibration"});return end end
    w.spread[id]=candidate;save();reply(id,m,{status="OK"});return
   end
   assert(allowedFlight(id,j,m.target),"Destination not in assigned task/dock/park")
   if spreadPending()then reply(id,m,{status="WAIT",detail="Clearing short group approach routes"});return end
   if m.route=="depot"then requestDepot(id,j,m);return end
   if S.wave and S.wave.probe then reply(id,m,{status="WAIT",detail="Group GPS probe reserved"});return end
-  assert(not (S.depotFlights or {})[id],"Finish local flight first")
+  assert(not (S.depotFlights or {})[id]and not (S.localProbes or {})[id],"Finish local flight/probe first")
   local f=airFor(id)
   if f then
    assert(not f.waiting and f.nonce==m.nonce and C.eq(f.target,m.target),"Interrupted air corridor differs")
@@ -997,7 +1046,7 @@ local function handle(id,m)
   reply(id,m,{status="OK",dock=j.dock,dockPos=S.docks[j.dock].pos});return
  elseif m.kind=="finish"then
   assert(j.phase=="RETURN"and m.cursor==#tasks[j.task].points and C.eq(m.pos,S.parks[id]),"Not completed at park")
-  assert(S.leases[j.dock]==id,"Return dock lease lost")
+  assert(S.leases[j.dock]==id and not (S.localProbes or {})[id],"Return dock lease or GPS probe unresolved")
   -- Fail open: a full/disconnected void never holds up a finished Turtle.
   local ok,more=pcall(voidReturned,j)
   if ok and more then reply(id,m,{status="WAIT",detail="Sorting unused returns"});return end
@@ -1049,10 +1098,10 @@ local function start()
   if (S.place.repair and r.capRepair~=1)or(P.version=="USB2"and r.capPlan~=2)then local reason="Update worker "..id.." before starting";print(reason);return false,reason end
  end
  if S.groupMode and not next(S.jobs)and cruise>=255 then local reason="Group mode requires cruise below Y255";print(reason);return false,reason end
- S.drain=nil;for _,j in pairs(S.jobs)do j.recalled=nil end;S.active=true;save();return true,"Started"
+ S.drain=nil;for _,j in pairs(S.jobs)do j.recalled=nil end;S.active=true;S.controlEpoch=(S.controlEpoch or 0)+1;save();pushControl();return true,"Started"
 end
 local function depot()
- S.drain=true;S.active=true;if S.wave then if next(S.jobs)then S.wave.cancelled=true;if not S.wave.probe then S.wave.probePending=nil;S.wave.holds=nil end else S.wave=nil end end;save();finishRecall()
+ S.drain=true;S.active=true;if S.wave then if next(S.jobs)then S.wave.cancelled=true;if not S.wave.probe then S.wave.probePending=nil;S.wave.holds=nil end else S.wave=nil end end;S.controlEpoch=(S.controlEpoch or 0)+1;save();pushControl();finishRecall()
 end
 local function remoteStatus()
  local done=doneCount()

@@ -5,16 +5,28 @@ local A={...};local base="usb_worker_state";local S=C.load(base)
 local my=os.getComputerID()
 local P
 local function save()C.save(base,S)end
-local req=0;local recallRequested=false;local redirectSupported=false;local groupCancelled=false;local groupHold=false
+local req=0;local recallRequested=false;local redirectSupported=false;local navRedirectSupported=false;local groupCancelled=false;local groupHold=false
+local controlEpoch=-1
+local asyncControl=parallel and type(parallel.waitForAny)=="function"
+local function acceptControl(r)
+ local epoch=tonumber(r.controlEpoch)
+ if epoch then
+  if epoch<controlEpoch then return end
+  controlEpoch=epoch
+ elseif controlEpoch>=0 then return end
+ recallRequested=r.recall==true;redirectSupported=r.capRedirect==1;navRedirectSupported=r.capNav==1
+ groupCancelled=r.groupCancelled==true;groupHold=r.groupHold==true
+end
+
 local function rpc(kind,extra,host)
  req=req+1;local token=tostring(my)..":"..tostring(os.epoch and os.epoch("utc")or os.clock())..":"..req
- local m={kind=kind,req=token,pos=P,capRepair=1,capPlan=2,capDepot=1,capRecall=1,capRedirect=1,capVoid=1,capGroup=1,status=S and S.status or "SETUP",task=S and S.job and S.job.task,fuel=turtle.getFuelLevel(),limit=turtle.getFuelLimit(),cursor=S and S.cursor or 0}
+ local m={kind=kind,req=token,pos=P,capRepair=1,capPlan=2,capDepot=1,capRecall=1,capRedirect=1,capVoid=1,capGroup=1,capNav=1,status=S and S.status or "SETUP",task=S and S.job and S.job.task,fuel=turtle.getFuelLevel(),limit=turtle.getFuelLimit(),cursor=S and S.cursor or 0}
  for k,v in pairs(extra or {})do m[k]=v end
  rednet.send(host or S.host,m,C.proto)
  local untilAt=os.clock()+4
  repeat
   local id,r=rednet.receive(C.proto,math.max(.05,untilAt-os.clock()))
-  if id==(host or S.host)and type(r)=="table"and r.kind=="reply"and r.req==token then recallRequested=r.recall==true;redirectSupported=r.capRedirect==1;groupCancelled=r.groupCancelled==true;groupHold=r.groupHold==true;return r end
+  if id==(host or S.host)and type(r)=="table"and r.kind=="reply"and r.req==token then acceptControl(r);return r end
  until os.clock()>=untilAt
  return {status="WAIT",detail="Host not responding"}
 end
@@ -53,7 +65,7 @@ end
 -- Local depot hops are already short: keep their row leases until arrival.
 -- A heading probe or open repair column must be restored before diverting.
 local function divertFlight()
- if not redirectSupported or not recallRequested or S.probe or S.groupProbe or next(S.openings or {})then return end
+ if not redirectSupported or not recallRequested or S.probe or S.groupProbe or S.localProbe or next(S.openings or {})then return end
  if S.phase=="CONVOY_OUT"or S.phase=="CONVOY_BACK"then
   -- Cancel the formation at a movement boundary. Preserve cargo and cursor;
   -- regular reserved return paths take priority over the cancelled wave.
@@ -63,9 +75,9 @@ local function divertFlight()
   if S.phase=="BUILD"then S.recalled={resume="BUILD"};S.phase="RECALL";save();error("USB_RECALL_DIVERT",0)end
   return
  end
- if S.travel.route=="depot"or S.travel.route=="spread"or S.travel.redirect or S.travel.arrived then return end
+ if S.travel.route=="depot"or(S.travel.route=="spread"and not navRedirectSupported)or S.travel.redirect or S.travel.arrived then return end
  if S.phase~="TO_DOCK"and S.phase~="FIRST"and S.phase~="BUILD"and S.phase~="RETURN_DOCK"and S.phase~="GATHER_BACK"then return end
- S.recalled={resume=S.phase=="GATHER_BACK"and"RETURN_REQUEST"or S.phase};S.phase="RECALL";S.travel.redirect=true;S.travel.target=S.park;save()
+ S.recalled={resume=S.phase=="GATHER_BACK"and"RETURN_REQUEST"or S.phase};S.phase="RECALL";S.travel.route=nil;S.travel.redirect=true;S.travel.target=S.park;save()
  error("USB_RECALL_DIVERT",0)
 end
 local function waitRpc(k,extra)
@@ -81,7 +93,7 @@ local function waitRpc(k,extra)
 end
 local lastControl=-10
 local function control(force)
- if force or os.clock()-lastControl>=2 then
+ if force or os.clock()-lastControl>=(S.phase=="BUILD"and 1 or 2)then
   while true do
    local r=rpc("poll")
    if r.status=="GO"then
@@ -140,7 +152,10 @@ local function calibrate()
 end
 local function face(want)
  assert(heading)
- while heading~=want do motion(turtle.turnRight,"turn");heading=heading%4+1 end
+ while heading~=want do
+  if turtle.turnLeft and (heading-want)%4==1 then motion(turtle.turnLeft,"turn");heading=(heading+2)%4+1
+  else motion(turtle.turnRight,"turn");heading=heading%4+1 end
+ end
 end
 local function horiz(x,z)
  while P.x~=x do local d=P.x<x and 2 or 4;face(d);motion(turtle.forward,"X");P.x=P.x+dirs[d].x end
@@ -224,17 +239,21 @@ local function finishOpening(index)
   S.openings[tostring(index)]=nil;save()
  end
 end
+local restoringOpenings=false
 local function digPlanned(b,index)
  assert(S.job and S.job.repair,"Repair mode disabled")
  assert(safeBreak[b.name] and not water(b),"Protected or unknown block; no automatic removal: "..tostring(b.name))
  local space=false
  for i=1,16 do if turtle.getItemCount(i)==0 then space=true;break end end
  assert(space,"Salvage inventory full; do not abandon the open column")
+ control(not asyncControl or not navRedirectSupported);divertFlight()
+ if recallRequested and next(S.openings or {})and not S.openings[tostring(index)]then error("USB_RESTORE_RECALL",0)end
  S.openings=S.openings or {}
  S.openings[tostring(index)]=true;save()
  control();local ok,why=turtle.digDown()
  assert(ok or not observed(),"Cannot dig planned obstruction: "..tostring(why))
  local after=observed();assert(not after or water(after),"Dig did not clear planned cell")
+ control(not asyncControl or not navRedirectSupported);if recallRequested and not restoringOpenings then error("USB_RESTORE_RECALL",0)end
 end
 local function selectBlock(p)
  for i=1,16 do if C.key(turtle.getItemDetail(i))==p.key then turtle.select(i);return end end
@@ -256,7 +275,9 @@ local function put(b,p,index)
  end
  local tries=p.mode=="double"and 2 or 1
  for _=1,tries do
-  control();selectBlock(p);local ok,e=turtle.placeDown()
+  control(not asyncControl or not navRedirectSupported);divertFlight()
+  if recallRequested and next(S.openings or {})and not S.openings[tostring(index)]then error("USB_RESTORE_RECALL",0)end
+  selectBlock(p);local ok,e=turtle.placeDown()
   if p.mode=="gravity"then sleep(.25)end
   local now=observed()
   if same(now,p)then finishOpening(index);return end
@@ -264,11 +285,13 @@ local function put(b,p,index)
  end
  error("Double slab did not reach expected final block state")
 end
+local rememberObstacle
 local function verticalForBuild(target)
  if not S.job.repair then vertical(target);return end
  -- Only descend through as-yet-unfinished planned cells in this exact
  -- column. All removed cells are already included in the reserved manifest.
  while P.y>target do
+  control();divertFlight();if recallRequested and next(S.openings or {})then error("USB_RESTORE_RECALL",0)end
   local yy=P.y-1
   local actual=observed()
   if actual and not water(actual)then
@@ -276,12 +299,181 @@ local function verticalForBuild(target)
    for i=S.cursor+1,#S.job.points do local b=S.job.points[i]
     if b.x==P.x and b.z==P.z and b.y==yy then index=i;break end
    end
-   assert(index,"Unplanned obstruction in descent path; no block removed")
+   if not index then if rememberObstacle then rememberObstacle(yy,P.z,actual)end;error("Unplanned obstruction in descent path; no block removed")end
    digPlanned(actual,index)
   end
   motion(turtle.down,"repair descent");P.y=P.y-1;gpscheck()
  end
  vertical(target)
+end
+-- Cached observations are scoped to this job and never treated as authority
+-- for destructive actions. A route is confined to the owned X/chunk strip.
+local navJob,navIndex,navBlocked,navBlockedAt
+local function navInit()
+ local j=S.job
+ if navJob~=j then
+  navJob=j;navIndex={};navBlocked={};navBlockedAt={}
+  for i,b in ipairs(j.points)do navIndex[b.y..":"..b.z]=i end
+ end
+ local a=j.points[1];local z0=math.floor(a.z/16)*16
+ return a.x,z0,z0+15,j.cruise-1
+end
+local function navOwn(p)
+ if not S.job or not p then return false end
+ local x,z0,z1,top=navInit()
+ return p.x==x and p.z>=z0 and p.z<=z1 and p.y>=1 and p.y<=top
+end
+local function navKey(y,z)return y..":"..z end
+rememberObstacle=function(y,z,b)navInit();local k=navKey(y,z);navBlocked[k]=b;navBlockedAt[k]=os.clock()end
+local function expireNav()
+ navInit()
+ for k,t in pairs(navBlockedAt)do if os.clock()-t>30 then navBlockedAt[k]=nil;navBlocked[k]=nil end end
+end
+local function navIsBlocked(y,z,temp)
+ local k=navKey(y,z);local i=navIndex[k]
+ if i and i<=S.cursor and not (S.openings and S.openings[tostring(i)])then return true end
+ return navBlocked[k]~=nil or temp[k]==true
+end
+-- A restart may lose heading while below a roof. Recover it with a
+-- journaled, one-block reversible GPS probe, not a 100-block climb.
+local function localHeading()
+ if heading and not S.localProbe then return end
+ if not S.localProbe then
+  assert(navOwn(P),"Local heading probe outside assigned strip")
+  S.token=S.token+1;S.localProbe={pos=C.xyz(P.x,P.y,P.z),nonce=S.token};save()
+ end
+ local q=S.localProbe
+ if not q.done then
+  -- The origin is persisted even if the worker rebooted after stepping out.
+  local r=waitRpc("nav_probe",{origin=q.pos,nonce=q.nonce})
+  assert(r.status=="OK","Local GPS probe not reserved")
+  undoProbe();gpscheck();assert(C.eq(P,q.pos),"Local probe did not return to its origin")
+  calibrate();gpscheck();assert(C.eq(P,q.pos),"Local GPS probe origin mismatch")
+  q.done=true;save()
+ end
+ waitRpc("nav_probe_done",{nonce=q.nonce});S.localProbe=nil;save()
+ if not heading then control();divertFlight();return localHeading()end
+end
+local function navStep(y,z,temp)
+ assert(navOwn(P),"Local path left its assigned strip")
+ local x,z0,z1,top=navInit()
+ assert(y>=1 and y<=top and z>=z0 and z<=z1 and math.abs(P.y-y)+math.abs(P.z-z)==1,"Bad local path step")
+ local fn,inspect
+ if y>P.y then fn=turtle.up;inspect=turtle.inspectUp
+ elseif y<P.y then fn=turtle.down;inspect=turtle.inspectDown
+ else
+  if not heading then localHeading()end
+  control();divertFlight();face(z>P.z and 3 or 1)
+  fn=turtle.forward;inspect=turtle.inspect
+ end
+ local before=C.xyz(P.x,P.y,P.z);control();divertFlight()
+ local ok,why=fn()
+ if ok then P.y=y;P.z=z;return true end
+ gpscheck();assert(C.eq(P,before),"Failed movement changed GPS position")
+ assert(turtle.getFuelLevel()=="unlimited"or turtle.getFuelLevel()>0,"Out of fuel while routing")
+ local k=navKey(y,z)
+ local found,block=false,nil
+ if inspect then local called,a,b=pcall(inspect);if called then found,block=a,b end end
+ if found and block and not water(block)then rememberObstacle(y,z,block)
+ else temp[k]=true;sleep(.1)end
+ return false
+end
+local function routeLocal(gy,gz,attempts)
+ assert(navOwn(P),"Cannot route outside the assigned strip")
+ local _,z0,z1,top=navInit();local temp={}
+ local bottom=math.max(1,math.min(P.y,gy));local failures,steps=0,0
+ local maxSteps=2*top+48
+ while failures<(attempts or 64)and steps<=maxSteps do
+  if P.y==gy and(not gz or P.z==gz)then return true end
+  local path=C.localPath(P.y,P.z,gy,gz,bottom,top,z0,z1,function(y,z)return navIsBlocked(y,z,temp)end)
+  if not path and bottom>1 then bottom=1
+  elseif not path then return false
+  else
+   local success=true
+   for _,q in ipairs(path)do
+    if not navStep(q.y,q.z,temp)then failures=failures+1;success=false;break end
+    steps=steps+1;if steps>maxSteps then return false end
+   end
+   if success then gpscheck();assert(navOwn(P)and P.y==gy and(not gz or P.z==gz),"Local GPS target mismatch");return true end
+  end
+ end
+ return false
+end
+local function escapeStrip()
+ if not S.travel and navOwn(P)and P.y<S.job.cruise-1 then
+  assert(not next(S.openings or {}),"Close repair openings before leaving the strip")
+  expireNav();set("CLEAR WAY OUT");assert(routeLocal(S.job.cruise-1,nil,96),"No safe air path out of build strip; protected blocks retained")
+  gpscheck()
+ end
+end
+local function futureAt(y,z)
+ local i=navIndex[navKey(y,z)]
+ return i and i>S.cursor
+end
+-- If a block is already correct but its overhead placement cell is
+-- enclosed, verify the actual block from an accessible side. No need to
+-- open a correctly built roof merely to inspect the cell below it.
+local function sideMatches(b,p)
+ if not turtle.inspect or next(S.openings or {})then return false end
+ local _,z0,z1=navInit()
+ for _,z in ipairs({b.z-1,b.z+1})do
+  if z>=z0 and z<=z1 and routeLocal(b.y,z,12)then
+   if not heading then localHeading()end
+   face(b.z>P.z and 3 or 1)
+   control(not asyncControl or not navRedirectSupported);divertFlight()
+   gpscheck();assert(P.x==b.x and P.y==b.y and P.z==z,"Side inspection GPS mismatch")
+   local ok,actual=turtle.inspect()
+   if ok and same(actual,p)then return true end
+  end
+ end
+ return false
+end
+local function navigateBuild(b,p)
+ assert(navOwn(P)and P.x==b.x,"Build movement outside assigned strip")
+ expireNav();local target=b.y+1
+ if next(S.openings or {})then
+  assert(P.z==b.z,"Restore all open repair cells before changing columns")
+  verticalForBuild(target);return
+ end
+ if P.y==target and P.z==b.z then return end
+ -- Usually only a few steps: stay at the local height and seek the exact
+ -- placement cell. Climb or descend only when its shortest air path requires it.
+ set("LOCAL BUILD PATH")
+ if routeLocal(target,b.z,64)then return end
+ if sideMatches(b,p)then return true end
+ if not S.job.repair then error("No clear local route to next block; no blocks removed")end
+ -- A future planned roof at the placement cell may need a temporary opening.
+ -- Try the nearest accessible approach above it, without removing anything
+ -- outside the task. The established repair journal restores every opening.
+ local _,_,_,top=navInit()
+ for y=target+1,math.min(top,target+12)do
+  local blocked=navBlocked[navKey(y-1,b.z)]
+  if blocked and(not futureAt(y-1,b.z)or not safeBreak[blocked.name])then error("Protected obstruction above planned block: "..tostring(blocked.name))end
+  if not navIsBlocked(y,b.z,{})and routeLocal(y,b.z,24)then verticalForBuild(target);return end
+ end
+ -- Only genuine obstruction triggers the legacy high-plane fallback.
+ -- Find a clear escape instead of blindly trying to climb through a roof.
+ escapeStrip()
+ assert(routeLocal(top,b.z,48),"No clear approach above planned column")
+ verticalForBuild(target)
+end
+-- Restore only the cells already opened, bottom-to-top, before a DEPOT
+-- recall. There is no need to finish unrelated remaining column points.
+local function restoreForRecall()
+ local j=S.job;local pending={}
+ for k in pairs(S.openings or {})do local i=assert(tonumber(k));pending[#pending+1]=i end
+ table.sort(pending,function(a,b)return j.points[a].y<j.points[b].y end)
+ set("CLOSING REPAIR BEFORE DEPOT");gpscheck()
+ restoringOpenings=true
+ local ok,e=pcall(function()
+  for _,i in ipairs(pending)do
+   local b=j.points[i];assert(b.x==P.x and b.z==P.z,"Open repair outside current column")
+   vertical(b.y+1);gpscheck();assert(P.x==b.x and P.z==b.z and P.y==b.y+1,"Restore GPS mismatch")
+   put(b,j.palette[b.k],i)
+  end
+ end)
+ restoringOpenings=false;if not ok then error(e,0)end
+ assert(not next(S.openings or {}),"Repair restoration incomplete")
 end
 local function dump()
  for i=1,16 do turtle.select(i);while turtle.getItemCount(i)>0 do control();local before=turtle.getItemCount(i);turtle.dropDown()
@@ -298,7 +490,7 @@ local function swapFile(path,bytes,hash)
  assert(C.bytes(path)==bytes,"Update verification failed")
 end
 local function update(r)
- assert(not S.job and C.eq(P,S.park),"Cannot update a moving worker")
+ assert(C.eq(P,S.park)and not S.travel and not S.probe and not S.localProbe and not S.groupProbe and not next(S.openings or {})and (not S.job or S.phase=="RECALLED"),"Cannot update a moving worker")
  if not(fs.exists("startup.lua")and fs.exists("usb_startup.lua")and C.bytes("startup.lua")==C.bytes("usb_startup.lua"))then
   rpc("updated",{status="ERROR: USB startup not active"});return
  end
@@ -327,7 +519,7 @@ local function recallStep()
   set("RETURNING TO DEPOT")
   if S.recalled.directColumn and not S.travel then
    gpscheck();assert(P.x==S.park.x and P.z==S.park.z,"Recall park column changed");vertical(S.park.y);gpscheck();assert(C.eq(P,S.park),"Not at assigned park")
-  else travel(S.park,S.recalled.level)end
+  else escapeStrip();travel(S.park,S.recalled.level)end
   S.phase="RECALLED";save()
  end
  assert(S.phase=="RECALLED"and S.recalled,"Missing recall checkpoint")
@@ -336,6 +528,7 @@ local function recallStep()
  waitRpc("recall_parked")
  while true do
   local r=rpc("poll")
+  if r.status=="UPDATE"then update(r)end
   if r.status=="GO"and not r.recall then
    S.phase=S.recalled.resume;S.recalled=nil;save();lastControl=os.clock();return
   end
@@ -409,6 +602,7 @@ local function convoy(first,last,resume)
 end
 local function runJob()
  local j=S.job
+ if S.localProbe then localHeading()end
  if S.phase=="RECALL"or S.phase=="RECALLED"then recallStep();return end
  if S.phase=="STAGE"then
   local r=waitRpc("stage");if r.status=="RECALL"then assert(maybeRecall("STAGE"));return end;S.phase="TO_DOCK";save()
@@ -457,21 +651,19 @@ local function runJob()
  end
  if S.phase=="BUILD"then
   while S.cursor<#j.points do
+   if S.repairRecovery or recallRequested and next(S.openings or {})then
+    restoreForRecall();S.repairRecovery=nil;save()
+   end
    if maybeRecall("BUILD")then return end
    local b=j.points[S.cursor+1];local p=j.palette[b.k]
-   gpscheck()
-   if S.travel or P.x~=b.x or P.z~=b.z then
-    -- All points in this batch share the same exclusive X row inside one
-    -- chunk. Local reposition stays in that strip, one level below the
-    -- shared cruise plane, so other rows can work concurrently.
-    if not S.travel and heading and P.x==b.x and math.floor(P.z/16)==math.floor(b.z/16)then
-     vertical(j.cruise-1);horiz(b.x,b.z);gpscheck()
-     assert(P.x==b.x and P.z==b.z and P.y==j.cruise-1,"Local GPS mismatch")
-    else travel(C.xyz(b.x,j.cruise-1,b.z))end
-   end
-   set("BUILDING");verticalForBuild(b.y+1);gpscheck()
-   assert(P.x==b.x and P.z==b.z and P.y==b.y+1,"Placement GPS mismatch")
-   put(b,p,S.cursor+1);S.cursor=S.cursor+1;save()
+   if S.travel or not navOwn(P)then travel(C.xyz(b.x,j.cruise-1,b.z))end
+   local verified=navigateBuild(b,p)
+   if not verified then
+    set("BUILDING");gpscheck()
+    assert(P.x==b.x and P.z==b.z and P.y==b.y+1,"Placement GPS mismatch")
+    put(b,p,S.cursor+1)
+   else set("VERIFIED EXISTING BLOCK")end
+   S.cursor=S.cursor+1;save()
   end
   assert(not next(S.openings or {}),"A planned opening is not restored; leaving task is unsafe")
   S.phase=j.group and not groupCancelled and "GROUP_WORKDONE"or"RETURN_REQUEST";save()
@@ -484,7 +676,7 @@ local function runJob()
  end
  if S.phase=="GATHER_BACK"then
   if not S.travel and groupAbort("RETURN_REQUEST")then return end
-  travel(groupTarget(6),nil,true);gpscheck();set("ASSEMBLING RETURN GROUP");waitRpc("group_back_ready")
+  escapeStrip();travel(groupTarget(6),nil,true);gpscheck();set("ASSEMBLING RETURN GROUP");waitRpc("group_back_ready")
   if groupAbort("RETURN_REQUEST")then return end
   S.phase="CONVOY_BACK";save()
  end
@@ -494,10 +686,11 @@ local function runJob()
   S.groupLeg=nil;S.phase="RETURN_REQUEST";save()
  end
  if S.phase=="RETURN_REQUEST"then
+  escapeStrip() -- Do not reserve a physical return chest while still navigating out of the building.
   local r=waitRpc("return",{cargo=inv()});if r.status=="RECALL"then assert(maybeRecall("RETURN_REQUEST"));return end;j.returnPos=r.dockPos;S.phase="RETURN_DOCK";save()
  end
  if S.phase=="RETURN_DOCK"then
-  travel(j.returnPos,j.group and C.eq(P,S.park)and j.depotCruise or (S.travel and S.travel.route=="depot"and S.travel.level or nil));S.phase="DUMP";save()
+  escapeStrip();travel(j.returnPos,j.group and C.eq(P,S.park)and j.depotCruise or (S.travel and S.travel.route=="depot"and S.travel.level or nil));S.phase="DUMP";save()
  end
  if S.phase=="DUMP"then
   gpscheck();assert(C.eq(P,j.returnPos),"Not at return dock");dump();assert(empty(),"Cargo remains");S.phase="PARK";save()
@@ -507,6 +700,7 @@ local function runJob()
   gpscheck();waitRpc("finish");S.job=nil;S.cursor=0;S.phase="IDLE";S.status="READY";save()
  end
 end
+local function workLoop()
 while true do
  local ok,e=pcall(function()
   gpscheck()
@@ -526,6 +720,16 @@ while true do
  end)
  if not ok then
   if tostring(e):find("Terminated",1,true)then error(e,0)end
-  if tostring(e)=="USB_RECALL_DIVERT"then set("DEPOT RECALL");sleep(0)else set("BLOCKED: "..tostring(e));sleep(2)end
+  if S.phase=="BUILD"and next(S.openings or {})and tostring(e):find("Unplanned obstruction",1,true)then S.repairRecovery=true;save()end
+  if tostring(e)=="USB_RECALL_DIVERT"or tostring(e)=="USB_RESTORE_RECALL"then set("DEPOT RECALL");sleep(0)else set("BLOCKED: "..tostring(e));sleep(2)end
  end
 end
+
+end
+local function listenControl()
+ while true do
+  local id,r=rednet.receive(C.proto)
+  if id==S.host and type(r)=="table"and r.kind=="control"and type(r.controlEpoch)=="number"then acceptControl(r)end
+ end
+end
+if asyncControl then parallel.waitForAny(workLoop,listenControl)else workLoop()end

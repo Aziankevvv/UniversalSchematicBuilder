@@ -31,6 +31,6 @@ local function req(id,m)local n=#replies;host.handle(id,m);if #replies>n then re
 local m={kind="poll",req="old",pos=pos(-4,8,-2),status="READY",fuel=800,limit=20000}
 local r=req(43,m);assert(r.status=="UPDATE"and r.workerHash==C.hash(read("usb_worker.lua"))and r.commonHash==C.hash(read("usb_common.lua")))
 assert(req(43,{kind="updated",req="installed",pos=pos(-4,8,-2),status="INSTALLED"}).status=="OK")
-m.req="new";m.capDepot=1;m.capRecall=1;m.capRedirect=1;assert(req(43,m).status=="PAUSE")
+m.req="new";m.capDepot=1;m.capRecall=1;m.capRedirect=1;m.capNav=1;assert(req(43,m).status=="PAUSE")
 assert(not C.load("usb_host_state").rollout)
 print("PASS: actual host rollout updates only idle parked worker and stops after capability acknowledgement")

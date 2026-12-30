@@ -104,6 +104,12 @@ usb_host condenser projecte:condenser_123 minecraft:quartz_block@0
 
 The MK1 rule only takes matching target material from slots 2–91; MK2 only uses the output section (43–84). For an unfamiliar condenser layout, use an ordinary intermediate chest instead.
 
+### Short local build paths and prioritized DEPOT
+
+Updated workers find a short safe route at the actual build elevation inside their exclusive X/chunk strip, rather than climbing to the global transit plane between every column. They replan around observed obstructions, optionally verify already-correct blocks from an accessible side, and use the high flight plane only for long-distance journeys or genuine obstacles. The planner never mines a transit obstruction. Repair openings are journaled and closed before a recall; the cursor is preserved for resume. The host pushes DEPOT immediately and workers also poll as a fallback. GPS recovery after reboot uses a journaled one-block probe with a host reservation. A fully enclosed strip or a protected obstruction is reported rather than demolished.
+
+Enable central worker rollout from the stopped host with `usb_host rollout on` and then `usb_host run`. Older workers with unfinished saved jobs switch to the new navigation after completing their current assignment. For a stopped Turtle that has already returned to its exact assigned park with no open repair/flight journal, the optional `wget run https://raw.githubusercontent.com/Aziankevvv/UniversalSchematicBuilder/main/usb_nav_worker_update.lua` can upgrade its worker and common library together while preserving its checkpoint and cargo. Run `usb_worker auto` afterwards.
+
 ### Parallel reserved flight corridors
 
 The host now allows multiple ordinary flights whose three-dimensional routes do not overlap. This applies to already assigned jobs and older workers without reinstalling them. A paused or restarted host retains the existing reservation; recalled workers release abandoned routes only after reporting their stationary GPS position. Flight reservations include the GPS heading-probe margin and protect local depot rows. Conflicting routes still wait until the crossing clears. This safety mechanism is enabled automatically.

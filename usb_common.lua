@@ -223,6 +223,58 @@ function C.manifest(task,p,pfuel)
  if pfuel>0 then assert(pfuel<=64,"Fuel request exceeds a stack");slots[#slots+1]={key=C.FUEL,count=pfuel}end
  return slots,amounts
 end
+-- Shortest safe route in an exclusive X strip (one chunk of Z columns).
+-- Unknown cells are optimistic; the caller checks each actual movement and
+-- replans after observing a real obstruction. No block is removed by routing.
+-- A nil goalZ means reach the requested altitude anywhere in the strip.
+function C.localPath(sy,sz,gy,gz,minY,maxY,minZ,maxZ,blocked)
+ local function inside(y,z)return y>=minY and y<=maxY and z>=minZ and z<=maxZ end
+ if not inside(sy,sz)or gy<minY or gy>maxY or(gz and not inside(gy,gz))then return nil end
+ if gz and (gy~=sy or gz~=sz)and blocked(gy,gz)then return nil end
+ local width=maxZ-minZ+1
+ local function id(y,z)return (y-minY)*width+z-minZ end
+ local function coords(k)return math.floor(k/width)+minY,k%width+minZ end
+ local function score(y,z)return math.abs(y-gy)+(gz and math.abs(z-gz)or 0)end
+ local start=id(sy,sz);local g={[start]=0};local parent={};local heap={}
+ local function less(a,b)return a.f<b.f or(a.f==b.f and a.g>b.g)end
+ local function push(v)
+  local i=#heap+1;heap[i]=v
+  while i>1 do local p=math.floor(i/2);if not less(v,heap[p])then break end;heap[i]=heap[p];i=p;heap[i]=v end
+ end
+ local function pop()
+  local a=heap[1];local last=table.remove(heap)
+  if #heap>0 then
+   local i=1;heap[1]=last
+   while i*2<=#heap do
+    local child=i*2;if child+1<=#heap and less(heap[child+1],heap[child])then child=child+1 end
+    if not less(heap[child],last)then break end
+    heap[i]=heap[child];i=child;heap[i]=last
+   end
+  end
+  return a
+ end
+ push({key=start,g=0,f=score(sy,sz)})
+ local steps={{0,1},{0,-1},{1,0},{-1,0}}
+ while #heap>0 do
+  local q=pop()
+  if g[q.key]==q.g then
+   local y,z=coords(q.key)
+   if y==gy and(not gz or z==gz)then
+    local rev={};local k=q.key
+    while k~=start do local yy,zz=coords(k);rev[#rev+1]={y=yy,z=zz};k=parent[k]end
+    local out={};for i=#rev,1,-1 do out[#out+1]=rev[i]end;return out
+   end
+   for _,d in ipairs(steps)do
+    local yy,zz=y+d[1],z+d[2]
+    if inside(yy,zz)and not blocked(yy,zz)then
+     local k=id(yy,zz);local v=q.g+1
+     if g[k]==nil or v<g[k]then g[k]=v;parent[k]=q.key;push({key=k,g=v,f=v+score(yy,zz)})end
+    end
+   end
+  end
+ end
+ return nil
+end
 function C.budget(task,park,dock,cruise)
  local first=task.points[1];local last=task.points[#task.points]
  local function hd(a,b)return math.abs(a.x-b.x)+math.abs(a.z-b.z)end
