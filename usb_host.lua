@@ -187,6 +187,7 @@ local function help()
  print("usb_host store PERIPHERAL | condenser PERIPHERAL ITEM@META")
  print("usb_host void PERIPHERAL YES | void off | void status")
  print("usb_host group on|off|status")
+ print("usb_host skip ITEM@META | skip status")
  print("usb_host preview ID | remote ID|off | chatowner NAME | updateworkers | rollout on|off | autoalign on|off")
 end
 if cmd=="help"then help();return end
@@ -227,7 +228,7 @@ end
 if cmd=="select"then
  idle();assert(not S.confirmed or S.finished,"Existing confirmed project not finished; keep checkpoints")
  local nm=name(A[2]);local p=C.parse(C.bytes(path(nm)))
- S.project=nm;S.hash=p.hash;S.place=nil;S.done={};S.finished=false;S.confirmed=false;S.window=nil;save();print("Selected "..nm.." | "..p.total.." blocks");return
+ S.project=nm;S.hash=p.hash;S.place=nil;S.done={};S.skipItems=nil;S.skipOnly=nil;S.skipVersion=(S.skipVersion or 0)+1;S.finished=false;S.confirmed=false;S.window=nil;save();print("Selected "..nm.." | "..p.total.." blocks");return
 end
 if cmd=="positions"then for _,id in ipairs(S.ids)do print(id.." => "..C.pos(S.parks[id]))end;return end
 if cmd=="status"then print("Project "..tostring(S.project).." active="..tostring(S.active).." confirmed="..tostring(S.confirmed));for _,id in ipairs(S.ids)do local r=S.reports[id]or {};print(id.." "..tostring(r.status or "NOT REGISTERED").." "..C.pos(r.pos))end;return end
@@ -310,6 +311,20 @@ if cmd=="updateworkers"then
 end
 local P=S.project and C.parse(C.bytes(path(S.project)))or nil
 if P then assert(P.hash==S.hash,"Project bytes changed; refusing to re-plan")end
+local function ignored(k)return S.skipItems and S.skipItems[k]==true end
+if cmd=="skip"then
+ if not A[2]or A[2]=="status"then
+  local any=false;for k in pairs(S.skipItems or {})do print("Ignored: "..k);any=true end
+  if not any then print("No ignored items")end;return
+ end
+ assert(not S.active,"Pause and exit the host first")
+ local k=A[2];assert(P and P.counts[k]and k~=C.FUEL,"Use an exact non-fuel item key from this project")
+ S.skipItems=S.skipItems or {}
+ if not S.skipItems[k]then S.skipItems[k]=true;S.skipVersion=(S.skipVersion or 0)+1;save()end
+ print("Ignoring "..k.." ("..P.counts[k].." in original plan); existing placed blocks are untouched.")
+ print("Run rollout on, then run. This applies only to the selected project.")
+ return
+end
 local function checkPlacement(p)
  local w,h,l=C.dim(P,p.rot)
  local function outside(q)return q.x<p.x or q.x>=p.x+w or q.z<p.z or q.z>=p.z+l end
@@ -386,7 +401,7 @@ configureDepot()
 if cmd=="plan"or cmd=="confirm"then
  assert(tasks,"Select and place a project first")
  local st=stock();local missing=0;print(P.total.." blocks | "..#tasks.." batches | "..#windows.." work regions")
- for k,q in pairs(P.counts)do local have=st[k]or 0;print(k.." "..q.." needed / "..have.." available");missing=missing+math.max(0,q-have)end
+ for k,q in pairs(P.counts)do if ignored(k)then print(k.." "..q.." IGNORED")else local have=st[k]or 0;print(k.." "..q.." needed / "..have.." available");missing=missing+math.max(0,q-have)end end
  print("Missing now: "..missing.." blocks. Fuel supplied per task.")
  print(depot and ("Short depot flight Y"..depot.level.." | aligned docks "..#S.docks)or "Depot layout not straight/clear: use safe high flight")
  if cmd=="confirm"then
@@ -407,11 +422,11 @@ end
 local rolloutFiles,rolloutRetry
 if S.rollout then
  local ok,w,c=pcall(function()return C.fetch(C.URL.."usb_worker.lua"),C.fetch(C.URL.."usb_common.lua")end)
- if ok and load(w)and load(c)and w:find("capDepot=1",1,true)and w:find("capRecall=1",1,true)and w:find("capRedirect=1",1,true)and(not S.voidChest or w:find("capVoid=1",1,true))and(not S.groupMode or w:find("capGroup=1",1,true))and w:find("capNav=1",1,true)then
+ if ok and load(w)and load(c)and w:find("capDepot=1",1,true)and w:find("capRecall=1",1,true)and w:find("capRedirect=1",1,true)and(not S.voidChest or w:find("capVoid=1",1,true))and(not S.groupMode or w:find("capGroup=1",1,true))and w:find("capNav=1",1,true)and(not next(S.skipItems or {})or w:find("capSkip=1",1,true))then
   rolloutFiles={workerHash=C.hash(w),commonHash=C.hash(c)};rolloutRetry={}
  else print("Worker rollout download unavailable; current jobs preserved")end
 end
-local function reply(id,m,v)v.req=m.req;v.kind="reply";v.active=S.active;v.recall=S.drain==true;v.capRedirect=1;v.capNav=1;v.controlEpoch=S.controlEpoch or 0;v.groupCancelled=S.wave and S.wave.cancelled==true or false;v.groupHold=S.wave and not S.wave.cancelled and S.wave.probePending and S.wave.probePending~=id or false;rednet.send(id,v,C.proto)end
+local function reply(id,m,v)v.req=m.req;v.kind="reply";v.active=S.active;v.recall=S.drain==true;v.capRedirect=1;v.capNav=1;v.skipItems=S.skipItems or {};v.skipVersion=S.skipVersion or 0;v.controlEpoch=S.controlEpoch or 0;v.groupCancelled=S.wave and S.wave.cancelled==true or false;v.groupHold=S.wave and not S.wave.cancelled and S.wave.probePending and S.wave.probePending~=id or false;rednet.send(id,v,C.proto)end
 local function pushControl()
  -- The normal request/response path remains the fallback if a Turtle is
  -- unloaded or misses the broadcast. The epoch prevents a stale reply
@@ -508,9 +523,37 @@ end
 -- A type is disposable only once the returning task is its final consumer.
 local remaining={}
 local function taskMaterials(t)
- local counts={};for k,q in pairs(t.need)do local key=P.palette[k].key;counts[key]=(counts[key]or 0)+q end;return counts
+ local counts={};for k,q in pairs(t.need)do local key=P.palette[k].key;if not ignored(key)then counts[key]=(counts[key]or 0)+q end end;return counts
 end
-if tasks then for _,t in ipairs(tasks)do if not S.done[t.id]then for k,q in pairs(taskMaterials(t))do remaining[k]=(remaining[k]or 0)+q end end end end
+if tasks then
+ local owned={};for _,j in pairs(S.jobs)do owned[j.task]=true end
+ local changed=false
+ for _,t in ipairs(tasks)do
+  if not S.done[t.id]then
+   local counts=taskMaterials(t)
+   if not next(counts)and next(S.skipItems or {})and not owned[t.id]then
+    S.done[t.id]=true;S.skipOnly=S.skipOnly or {};S.skipOnly[t.id]=true;changed=true
+   else for k,q in pairs(counts)do remaining[k]=(remaining[k]or 0)+q end end
+  end
+ end
+ if S.wave and S.wave.stage==0 then
+  for id,tid in pairs(S.wave.members)do
+   if not S.jobs[id]and S.skipOnly and S.skipOnly[tid]then S.wave.members[id]=nil;changed=true end
+  end
+  if not next(S.wave.members)then S.wave=nil;changed=true
+  else
+   local all=true;for id in pairs(S.wave.members)do if not S.wave.loaded[id]then all=false;break end end
+   if all and not S.wave.cancelled then S.wave.stage=1;changed=true end
+  end
+ end
+ if changed then save()end
+end
+local function filteredManifest(j)
+ local slots,amounts={},{};local changed=false
+ for _,w in ipairs(j.slots)do if ignored(w.key)then changed=true else slots[#slots+1]=w end end
+ for k,q in pairs(j.amounts)do if ignored(k)then changed=true else amounts[k]=q end end
+ return slots,amounts,changed
+end
 local function protected(k)
  return k:match("^minecraft:coal@")or k:match("^minecraft:coal_block@")or k:match("^minecraft:lava_bucket@")or k:match("^minecraft:blaze_rod@")or k:match("^projecte:")
 end
@@ -586,7 +629,7 @@ end
 local function newWave()
  if not S.groupMode or S.wave or next(S.jobs)or not tasks or cruise>=255 then return end
  for _,id in ipairs(S.ids)do
-  local r=S.reports[id];if not S.ready[id]or not r or r.capGroup~=1 or not seen[id]or os.clock()-seen[id]>15 then return end
+  local r=S.reports[id];if not S.ready[id]or not r or r.capGroup~=1 or(next(S.skipItems or {})and r.capSkip~=1)or not seen[id]or os.clock()-seen[id]>15 then return end
  end
  local members,strips={},{};local i=1;local sx,sz,px,pz=0,0,0,0
  local minx,maxx,minz,maxz=math.huge,-math.huge,math.huge,-math.huge
@@ -683,6 +726,7 @@ local function ownsStrip(j,p)
 end
 local function allocate(id,m)
  if not S.active or not tasks or S.drain then return nil end
+ if next(S.skipItems or {})and m.capSkip~=1 then return nil end
  assert(not S.place.repair or m.capRepair==1,"Update worker for repair mode")
  assert(P.version~="USB2"or m.capPlan==2,"Update worker for extended block plan")
  advanceWindow();if S.finished or not S.active then return nil end
@@ -720,6 +764,7 @@ local function allocate(id,m)
  local blocks=math.ceil(math.max(0,budget-fuel)/800)
  local slots,amounts=C.manifest(task,P,blocks)
  local j={task=task.id,dock=d,phase="PREP",slots=slots,amounts=amounts,fuelBlocks=blocks,budget=budget,depotCruise=short and depot.level or nil,group=S.wave~=nil}
+ j.slots,j.amounts=filteredManifest(j);j.skipVersion=S.skipVersion or 0
  S.jobs[id]=j;S.leases[d]=id;if S.reports[id]then S.reports[id].cursor=0 end;save();return j
 end
 local function jobReply(j)
@@ -792,7 +837,7 @@ local function handle(id,m)
  if id==S.remoteID and (m.kind=="remote_view"or m.kind=="remote_cmd")then remoteRequest(id,m);return end
  if not worker(id)then return end
  seen[id]=os.clock()
- if m.pos then S.reports[id]={pos=m.pos,status=m.status or m.kind,fuel=m.fuel,cursor=m.cursor,capRepair=m.capRepair,capPlan=m.capPlan,capDepot=m.capDepot,capRecall=m.capRecall,capRedirect=m.capRedirect,capVoid=m.capVoid,capGroup=m.capGroup,capNav=m.capNav}end
+ if m.pos then S.reports[id]={pos=m.pos,status=m.status or m.kind,fuel=m.fuel,cursor=m.cursor,capRepair=m.capRepair,capPlan=m.capPlan,capDepot=m.capDepot,capRecall=m.capRecall,capRedirect=m.capRedirect,capVoid=m.capVoid,capGroup=m.capGroup,capNav=m.capNav,capSkip=m.capSkip}end
  if m.kind=="register"then
   assert(not S.jobs[id],"Worker has saved active job; preserve its state")
   if S.autoPark and not S.ready[id] and not S.active and not C.eq(m.pos,S.parks[id])then
@@ -811,7 +856,7 @@ local function handle(id,m)
   print("Worker "..id.." update: "..tostring(m.status));reply(id,m,{status="OK"});return
  end
  if m.kind=="poll"then
-  if rolloutFiles and C.eq(m.pos,S.parks[id])and (not j and not m.task or j and j.recalled and m.task==j.task and m.capNav==1)and (m.capDepot~=1 or m.capRecall~=1 or m.capRedirect~=1 or(S.voidChest and m.capVoid~=1)or(S.groupMode and m.capGroup~=1)or m.capNav~=1)then
+  if rolloutFiles and C.eq(m.pos,S.parks[id])and (not j and not m.task or j and j.recalled and m.task==j.task and m.capNav==1)and (m.capDepot~=1 or m.capRecall~=1 or m.capRedirect~=1 or(S.voidChest and m.capVoid~=1)or(S.groupMode and m.capGroup~=1)or m.capNav~=1 or(next(S.skipItems or {})and m.capSkip~=1))then
    if not rolloutRetry[id]or os.clock()>=rolloutRetry[id]then
     rolloutRetry[id]=os.clock()+10
     reply(id,m,{status="UPDATE",workerHash=rolloutFiles.workerHash,commonHash=rolloutFiles.commonHash})
@@ -820,7 +865,7 @@ local function handle(id,m)
   end
   if rolloutFiles then
    local all=true
-   for _,wid in ipairs(S.ids)do local r=S.reports[wid];if not seen[wid]or os.clock()-seen[wid]>15 or not r or r.capDepot~=1 or r.capRecall~=1 or r.capRedirect~=1 or(S.voidChest and r.capVoid~=1)or(S.groupMode and r.capGroup~=1)or r.capNav~=1 then all=false;break end end
+   for _,wid in ipairs(S.ids)do local r=S.reports[wid];if not seen[wid]or os.clock()-seen[wid]>15 or not r or r.capDepot~=1 or r.capRecall~=1 or r.capRedirect~=1 or(S.voidChest and r.capVoid~=1)or(S.groupMode and r.capGroup~=1)or r.capNav~=1 or(next(S.skipItems or {})and r.capSkip~=1)then all=false;break end end
    if all then S.rollout=false;rolloutFiles=nil;save();print("All workers updated")end
   end
   if not S.active then reply(id,m,{status="PAUSE"});return end
@@ -923,13 +968,29 @@ local function handle(id,m)
   assert(j.phase=="PREP"or j.phase=="FILL"or j.phase=="READY","Wrong loading stage")
   local d=S.docks[j.dock]
   assert(S.leases[j.dock]==id,"Dock not owned")
+  local slots,amounts,changed=filteredManifest(j)
+  if changed then
+   if m.capSkip~=1 then reply(id,m,{status="WAIT",detail="Update worker for ignored material"});return end
+   assert(C.eq(m.pos,S.parks[id]),"Return to own park before changing a staged manifest")
+   j.slots=slots;j.amounts=amounts;j.skipVersion=S.skipVersion or 0;j.phase="PREP";scans[d.name]=nil;save()
+  end
+  if not next(taskMaterials(tasks[j.task]))and next(S.skipItems or {})and m.capSkip==1 and C.eq(m.pos,S.parks[id])then
+   if not archive(d)then reply(id,m,{status="WAIT",detail="Returning unused staged cargo"});return end
+   S.leases[j.dock]=nil;S.jobs[id]=nil;S.done[j.task]=true;S.skipOnly=S.skipOnly or {};S.skipOnly[j.task]=true;S.lastDone=S.lastDone or {};S.lastDone[id]=j.task
+   if S.wave and j.group then
+    S.wave.members[id]=nil;S.wave.loaded[id]=nil
+    if not next(S.wave.members)then S.wave=nil
+    elseif not S.wave.cancelled and S.wave.stage==0 and waveAll(S.wave.loaded)then S.wave.stage=1 end
+   end
+   save();finishRecall();advanceWindow();reply(id,m,{status="FINISHED"});return
+  end
   if j.phase=="PREP"then if not archive(d)then reply(id,m,{status="WAIT",detail="Preparing dock"});return end;j.phase="FILL";scans[d.name]=nil;save()end
   if j.phase=="FILL"then
    local ok,why=fill(d,j.slots)
    if not ok then reply(id,m,{status="WAIT",detail=why});return end
    j.phase="READY";save()
   end
-  reply(id,m,{status="OK"});return
+  reply(id,m,{status="OK",slots=j.slots,amounts=j.amounts});return
  elseif m.kind=="loaded"then
   assert(j.phase=="READY"or j.phase=="LOADED","Wrong pickup phase")
   assert(C.eq(m.pos,S.docks[j.dock].pos)and not next(stageList(S.docks[j.dock])),"Pickup not physically empty")
@@ -1057,7 +1118,10 @@ local function handle(id,m)
  reply(id,m,{status="ERROR",detail="Unknown request"})
 end
 local function accept(id,m)
- if type(m)=="table"and m.kind=="finish"and S.lastDone and S.lastDone[id]==m.task and not S.jobs[id]then reply(id,m,{status="OK"});return end
+ if type(m)=="table"and S.lastDone and S.lastDone[id]==m.task and not S.jobs[id]then
+  if m.kind=="finish"then reply(id,m,{status="OK"});return end
+  if m.kind=="stage"and S.skipOnly and S.skipOnly[m.task]then reply(id,m,{status="FINISHED"});return end
+ end
  local ok,e=pcall(handle,id,m)
  if not ok and type(m)=="table"and m.req and (worker(id)or id==S.remoteID)then reply(id,m,{status="ERROR",detail=tostring(e)})end
 end

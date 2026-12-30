@@ -104,6 +104,17 @@ usb_host condenser projecte:condenser_123 minecraft:quartz_block@0
 
 The MK1 rule only takes matching target material from slots 2–91; MK2 only uses the output section (43–84). For an unfamiliar condenser layout, use an ordinary intermediate chest instead.
 
+### Ignore an exact material in the current project
+
+With the host dashboard stopped (Q), use:
+```text
+usb_host skip minecraft:leaves@0
+usb_host skip status
+usb_host rollout on
+usb_host run
+```
+The example omits Oak Leaves only, not other leaf metadata values. The selected project's original task IDs and world blocks remain intact, but ignored placements are counted as intentionally omitted when progressing through the plan. Unassigned ignored-only tasks need no flight. An updated worker that is still at its park may replace its old loading manifest; any previously staged cargo is safely archived. Loaded workers retain their cargo and skip the specified future placements. A previously opened repair cell is still restored. If a navigation worker is already parked with a saved job, central rollout can install the new ignore-capable worker without clearing its checkpoint. Older parked worker versions can use the optional `usb_skip_worker_update.lua` installer. Ignore settings apply only to this selected project; do not assume previously omitted blocks will be placed by changing a material list later.
+
 ### Short local build paths and prioritized DEPOT
 
 Updated workers find a short safe route at the actual build elevation inside their exclusive X/chunk strip, rather than climbing to the global transit plane between every column. They replan around observed obstructions, optionally verify already-correct blocks from an accessible side, and use the high flight plane only for long-distance journeys or genuine obstacles. The planner never mines a transit obstruction. Repair openings are journaled and closed before a recall; the cursor is preserved for resume. The host pushes DEPOT immediately and workers also poll as a fallback. GPS recovery after reboot uses a journaled one-block probe with a host reservation. A fully enclosed strip or a protected obstruction is reported rather than demolished.

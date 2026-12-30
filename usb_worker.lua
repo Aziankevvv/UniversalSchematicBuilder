@@ -7,6 +7,19 @@ local P
 local function save()C.save(base,S)end
 local req=0;local recallRequested=false;local redirectSupported=false;local navRedirectSupported=false;local groupCancelled=false;local groupHold=false
 local controlEpoch=-1
+local ignoredItems=S and S.skipItems or {}
+local ignoredVersion=S and S.skipVersion or -1
+local skipSupported=false
+local function acceptSkips(r)
+ local v=tonumber(r.skipVersion);skipSupported=v~=nil
+ if v and v>=ignoredVersion then
+  ignoredItems=type(r.skipItems)=="table"and r.skipItems or {}
+  if v~=ignoredVersion then ignoredVersion=v
+   if S then S.skipItems=ignoredItems;S.skipVersion=ignoredVersion;save()end
+  end
+ end
+end
+local function ignored(k)return skipSupported and ignoredItems[k]==true end
 local asyncControl=parallel and type(parallel.waitForAny)=="function"
 local function acceptControl(r)
  local epoch=tonumber(r.controlEpoch)
@@ -20,13 +33,13 @@ end
 
 local function rpc(kind,extra,host)
  req=req+1;local token=tostring(my)..":"..tostring(os.epoch and os.epoch("utc")or os.clock())..":"..req
- local m={kind=kind,req=token,pos=P,capRepair=1,capPlan=2,capDepot=1,capRecall=1,capRedirect=1,capVoid=1,capGroup=1,capNav=1,status=S and S.status or "SETUP",task=S and S.job and S.job.task,fuel=turtle.getFuelLevel(),limit=turtle.getFuelLimit(),cursor=S and S.cursor or 0}
+ local m={kind=kind,req=token,pos=P,capRepair=1,capPlan=2,capDepot=1,capRecall=1,capRedirect=1,capVoid=1,capGroup=1,capNav=1,capSkip=1,status=S and S.status or "SETUP",task=S and S.job and S.job.task,fuel=turtle.getFuelLevel(),limit=turtle.getFuelLimit(),cursor=S and S.cursor or 0}
  for k,v in pairs(extra or {})do m[k]=v end
  rednet.send(host or S.host,m,C.proto)
  local untilAt=os.clock()+4
  repeat
   local id,r=rednet.receive(C.proto,math.max(.05,untilAt-os.clock()))
-  if id==(host or S.host)and type(r)=="table"and r.kind=="reply"and r.req==token then acceptControl(r);return r end
+  if id==(host or S.host)and type(r)=="table"and r.kind=="reply"and r.req==token then acceptControl(r);acceptSkips(r);return r end
  until os.clock()>=untilAt
  return {status="WAIT",detail="Host not responding"}
 end
@@ -242,6 +255,7 @@ end
 local restoringOpenings=false
 local function digPlanned(b,index)
  assert(S.job and S.job.repair,"Repair mode disabled")
+ assert(not ignored(S.job.palette[S.job.points[index].k].key)or(S.openings and S.openings[tostring(index)]),"Ignored planned block is protected from repair removal")
  assert(safeBreak[b.name] and not water(b),"Protected or unknown block; no automatic removal: "..tostring(b.name))
  local space=false
  for i=1,16 do if turtle.getItemCount(i)==0 then space=true;break end end
@@ -604,11 +618,24 @@ local function runJob()
  local j=S.job
  if S.localProbe then localHeading()end
  if S.phase=="RECALL"or S.phase=="RECALLED"then recallStep();return end
+ local function applyStage(r)
+  if r.status=="FINISHED"then
+   assert(C.eq(P,S.park)and empty(),"Cannot finish an ignored batch away from park or with cargo")
+   S.job=nil;S.cursor=0;S.phase="IDLE";S.status="READY";save();return false
+  end
+  if r.slots and r.amounts then j.slots=r.slots;j.amounts=r.amounts end
+  j.skipVersion=ignoredVersion;save();return true
+ end
  if S.phase=="STAGE"then
-  local r=waitRpc("stage");if r.status=="RECALL"then assert(maybeRecall("STAGE"));return end;S.phase="TO_DOCK";save()
+  local r=waitRpc("stage");if r.status=="RECALL"then assert(maybeRecall("STAGE"));return end
+  if not applyStage(r)then return end;S.phase="TO_DOCK";save()
  end
  if S.phase=="TO_DOCK"then
   if C.eq(P,S.park)and maybeRecall("TO_DOCK")then return end
+  if not S.travel and C.eq(P,S.park)and skipSupported and j.skipVersion~=ignoredVersion then
+   local r=waitRpc("stage");if r.status=="RECALL"then assert(maybeRecall("TO_DOCK"));return end
+   if not applyStage(r)then return end
+  end
   travel(j.dockPos,j.depotCruise);j.fuelAtDock=turtle.getFuelLevel()=="unlimited"and j.fuelBefore or turtle.getFuelLevel();S.phase="PICKUP";save()
  end
  if S.phase=="PICKUP"then
@@ -656,13 +683,19 @@ local function runJob()
    end
    if maybeRecall("BUILD")then return end
    local b=j.points[S.cursor+1];local p=j.palette[b.k]
-   if S.travel or not navOwn(P)then travel(C.xyz(b.x,j.cruise-1,b.z))end
-   local verified=navigateBuild(b,p)
-   if not verified then
-    set("BUILDING");gpscheck()
-    assert(P.x==b.x and P.z==b.z and P.y==b.y+1,"Placement GPS mismatch")
-    put(b,p,S.cursor+1)
-   else set("VERIFIED EXISTING BLOCK")end
+   -- Preserve exact task order/cursor and never touch an ignored block
+   -- except when a previously journaled repair opening must be restored.
+   if ignored(p.key)and not (S.openings and S.openings[tostring(S.cursor+1)])then
+    if S.travel then travel(S.travel.target)end;control();divertFlight();set("SKIPPED "..p.key)
+   else
+    if S.travel or not navOwn(P)then travel(C.xyz(b.x,j.cruise-1,b.z))end
+    local verified=navigateBuild(b,p)
+    if not verified then
+     set("BUILDING");gpscheck()
+     assert(P.x==b.x and P.z==b.z and P.y==b.y+1,"Placement GPS mismatch")
+     put(b,p,S.cursor+1)
+    else set("VERIFIED EXISTING BLOCK")end
+   end
    S.cursor=S.cursor+1;save()
   end
   assert(not next(S.openings or {}),"A planned opening is not restored; leaving task is unsafe")
