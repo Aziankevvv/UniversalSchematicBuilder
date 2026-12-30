@@ -104,6 +104,16 @@ usb_host condenser projecte:condenser_123 minecraft:quartz_block@0
 
 The MK1 rule only takes matching target material from slots 2–91; MK2 only uses the output section (43–84). For an unfamiliar condenser layout, use an ordinary intermediate chest instead.
 
+### Optional: synchronized group convoys
+
+Stop the host dashboard with Q, then enable synchronized waves:
+```text
+usb_host group on
+usb_host rollout on
+usb_host run
+```
+Existing unfinished jobs resume with their original routes and checkpoints. New waves reserve up to one task per worker, with disjoint build strips inside one 5×5 chunk region. Loaded workers vacate their docks and wait at their own parks, so every loading dock can serve several workers. When all members are loaded they rise together, translate along X and Z as a convoy, and safely separate at the destination before building. All members finish their assigned work before reassembling for the group return. Short approach/separation routes proceed in parallel whenever their complete reserved corridors do not overlap. No unassigned or empty workers fly. Group travel needs one block of clearance above the normal cruise plane. During a reboot, the convoy holds only for the required GPS heading recovery; checkpoints preserve its exact current leg. DEPOT cancels the current wave and recalls unfinished jobs safely; after resuming those jobs, the next wave uses group mode again. Disable using `usb_host group off` once the current wave is complete.
+
 ### Optional: discard verified surplus returns
 
 With a wired Railcraft Void Chest, stop the host dashboard with Q and run:
