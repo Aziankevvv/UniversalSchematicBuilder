@@ -163,7 +163,7 @@ host.start();assert(host.state().active)
 if recall then
  local t=turtles[43]
  local function ask(m)
-  m.req=tostring(now)..m.kind;m.pos=cp(t.p);m.cursor=0;m.fuel=800;m.limit=100000;m.capRepair=1;m.capPlan=2;m.capLoad=1;m.capRejoin=1
+  m.req=tostring(now)..m.kind;m.pos=cp(t.p);m.cursor=0;m.fuel=800;m.limit=100000;m.capRepair=1;m.capPlan=2;m.capLoad=1;m.capRejoin=1;m.capTier=1
   host.handle(43,m);return table.remove(t.queue,1)
  end
  local r=ask({kind="poll"});assert(r.status=="JOB"and r.dock==1 and not r.depotCruise);sawLegacy=true

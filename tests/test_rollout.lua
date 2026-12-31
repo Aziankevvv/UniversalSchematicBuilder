@@ -31,7 +31,7 @@ local function req(id,m)local n=#replies;host.handle(id,m);if #replies>n then re
 local m={kind="poll",req="old",pos=pos(-4,8,-2),status="READY",fuel=800,limit=20000}
 local r=req(43,m);assert(r.status=="UPDATE"and r.workerHash==C.hash(read("usb_worker.lua"))and r.commonHash==C.hash(read("usb_common.lua")))
 assert(req(43,{kind="updated",req="installed",pos=pos(-4,8,-2),status="INSTALLED"}).status=="OK")
-m.req="new";m.capDepot=1;m.capRecall=1;m.capRedirect=1;m.capNav=1;m.capLoad=1;m.capRejoin=1;assert(req(43,m).status=="PAUSE")
+m.req="new";m.capDepot=1;m.capRecall=1;m.capRedirect=1;m.capNav=1;m.capLoad=1;m.capRejoin=1;m.capTier=1;assert(req(43,m).status=="PAUSE")
 assert(not C.load("usb_host_state").rollout)
 print("PASS: actual host rollout updates only idle parked worker and stops after capability acknowledgement")
 
@@ -43,6 +43,6 @@ host=cli("run")
 local parked={kind="poll",req="parked-old-nav",pos=pos(-4,8,-2),status="PARKED / SAVED",fuel=800,limit=20000,task=1,capDepot=1,capRecall=1,capRedirect=1,capNav=1}
 local r=req(43,parked);assert(r.status=="UPDATE","Parked active nav worker did not receive skip update")
 assert(req(43,{kind="updated",req="installed-skip",pos=pos(-4,8,-2),task=1,status="INSTALLED"}).status=="OK")
-parked.req="parked-new";parked.capSkip=1;parked.capLoad=1;parked.capRejoin=1;assert(req(43,parked).status=="PAUSE")
+parked.req="parked-new";parked.capSkip=1;parked.capLoad=1;parked.capRejoin=1;parked.capTier=1;assert(req(43,parked).status=="PAUSE")
 local after=C.load("usb_host_state");assert(after.jobs[43].task==1 and after.jobs[43].recalled and after.leases[1]==43 and not after.rollout,"Parked job or lease was lost")
 print("PASS: existing parked active nav worker upgrades centrally and retains job/lease")

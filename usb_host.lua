@@ -422,7 +422,7 @@ end
 local rolloutFiles,rolloutRetry
 if S.rollout then
  local ok,w,c=pcall(function()return C.fetch(C.URL.."usb_worker.lua"),C.fetch(C.URL.."usb_common.lua")end)
- if ok and load(w)and load(c)and w:find("capDepot=1",1,true)and w:find("capRecall=1",1,true)and w:find("capRedirect=1",1,true)and(not S.voidChest or w:find("capVoid=1",1,true))and(not S.groupMode or w:find("capGroup=1",1,true))and w:find("capNav=1",1,true)and w:find("capLoad=1",1,true)and w:find("capRejoin=1",1,true)and(not next(S.skipItems or {})or w:find("capSkip=1",1,true))then
+ if ok and load(w)and load(c)and w:find("capDepot=1",1,true)and w:find("capRecall=1",1,true)and w:find("capRedirect=1",1,true)and(not S.voidChest or w:find("capVoid=1",1,true))and(not S.groupMode or w:find("capGroup=1",1,true))and w:find("capNav=1",1,true)and w:find("capLoad=1",1,true)and w:find("capRejoin=1",1,true)and w:find("capTier=1",1,true)and(not next(S.skipItems or {})or w:find("capSkip=1",1,true))then
   rolloutFiles={workerHash=C.hash(w),commonHash=C.hash(c)};rolloutRetry={}
  else print("Worker rollout download unavailable; current jobs preserved")end
 end
@@ -651,10 +651,29 @@ end
 local function waveAll(t)
  for id in pairs(S.wave.members)do if not t[id]then return false end end;return true
 end
+-- Rows rise directly to their convoy height. Rank by the first nonzero
+-- travel axis, from the leading edge backwards. Preserve all heights in
+-- the durable wave; old in-flight waves retain their original flat layout.
+local function setTierLevels(w)
+ local function ranks(axis,sign)
+  local values,seen={},{}
+  for id in pairs(w.members)do local v=S.parks[id][axis];if not seen[v]then seen[v]=true;values[#values+1]=v end end
+  table.sort(values,function(a,b)return sign*a>sign*b end)
+  if w.level+#values-1>255 then return nil end
+  local map={};for i,v in ipairs(values)do map[v]=i-1 end
+  local levels={};for id in pairs(w.members)do levels[id]=w.level+map[S.parks[id][axis]]end
+  return levels
+ end
+ local ax=w.dx~=0 and "x"or"z";local rx=w.dz~=0 and "z"or"x"
+ local d=ax=="x"and w.dx or w.dz;local rd=rx=="x"and w.dx or w.dz
+ w.outLevels=ranks(ax,d<0 and -1 or 1)
+ w.backLevels=ranks(rx,rd>0 and -1 or 1)
+ if not w.outLevels or not w.backLevels then w.outLevels=nil;w.backLevels=nil end
+end
 local function newWave()
  if not S.groupMode or S.wave or next(S.jobs)or not tasks or cruise>=255 then return end
  for _,id in ipairs(S.ids)do
-  local r=S.reports[id];if not S.ready[id]or not r or r.capGroup~=1 or r.capLoad~=1 or r.capRejoin~=1 or(next(S.skipItems or {})and r.capSkip~=1)or not seen[id]or os.clock()-seen[id]>15 then return end
+  local r=S.reports[id];if not S.ready[id]or not r or r.capGroup~=1 or r.capLoad~=1 or r.capRejoin~=1 or r.capTier~=1 or(next(S.skipItems or {})and r.capSkip~=1)or not seen[id]or os.clock()-seen[id]>15 then return end
  end
  local members,strips={},{};local i=1;local sx,sz,px,pz=0,0,0,0
  local minx,maxx,minz,maxz=math.huge,-math.huge,math.huge,-math.huge
@@ -671,7 +690,7 @@ local function newWave()
  assert(maxx-minx<80 and maxz-minz<80,"Group parking footprint must fit in a 5x5 chunk region")
  local dx=math.max(wx-minx,math.min(wx+79-maxx,math.floor((sx-px)/(i-1)+.5)))
  local dz=math.max(wz-minz,math.min(wz+79-maxz,math.floor((sz-pz)/(i-1)+.5)))
- S.wave={members=members,stage=0,arrivals={},loaded={},departed={},workdone={},backReady={},dx=dx,dz=dz,level=cruise+1}
+ S.wave={members=members,stage=0,arrivals={},loaded={},departed={},workdone={},backReady={},dx=dx,dz=dz,level=cruise+1};setTierLevels(S.wave)
  save()
 end
 local function resumePoint(j)
@@ -686,7 +705,7 @@ local function regroupParked()
  -- Validate every saved job before changing any one of them.
  for id,j in pairs(S.jobs)do
   local r=S.reports[id];local t=tasks[j.task]
-  if not j.recalled or not r or not C.eq(r.pos,S.parks[id])or r.capRejoin~=1 then return false,"DEPOT first; wait for worker "..id end
+  if not j.recalled or not r or not C.eq(r.pos,S.parks[id])or r.capRejoin~=1 or r.capTier~=1 then return false,"DEPOT first; wait for worker "..id end
   local cursor=C.integer(r.cursor)
   if not t or t.window~=windows[S.window]or not cursor or cursor<0 or cursor>#t.points or strips[t.strip]then return false,"Saved task validation failed for "..id end
   strips[t.strip]=true
@@ -722,7 +741,7 @@ local function regroupParked()
   if maxx-minx>=80 or maxz-minz>=80 then return false,"Parking footprint exceeds region"end
   local dx=math.max(wx-minx,math.min(wx+79-maxx,math.floor((sx-px)/n+.5)))
   local dz=math.max(wz-minz,math.min(wz+79-maxz,math.floor((sz-pz)/n+.5)))
-  S.wave={members=members,stage=0,arrivals={},loaded={},departed={},workdone={},backReady={},dx=dx,dz=dz,level=cruise+1}
+  S.wave={members=members,stage=0,arrivals={},loaded={},departed={},workdone={},backReady={},dx=dx,dz=dz,level=cruise+1};setTierLevels(S.wave)
  else S.wave=nil end
  for id,u in pairs(updates)do
   local j=S.jobs[id];j.regroup=u.mode;j.resumeCursor=u.cursor;j.group=u.mode~="cleanup"
@@ -730,25 +749,20 @@ local function regroupParked()
  end
  return true
 end
+local function groupInfo(id)
+ local w=assert(S.wave)
+ return {dx=w.dx,dz=w.dz,level=w.outLevels and w.outLevels[id]or w.level,backLevel=w.backLevels and w.backLevels[id]or w.level,tiered=w.outLevels~=nil}
+end
 local function groupTarget(id,leg)
- local p=S.parks[id];local w=assert(S.wave)
- if leg==1 or leg==8 then return C.xyz(p.x,w.level,p.z)
- elseif leg==2 or leg==7 then return C.xyz(p.x+w.dx,w.level,p.z)
- elseif leg==3 or leg==6 then return C.xyz(p.x+w.dx,w.level,p.z+w.dz)
+ local p=S.parks[id];local w=groupInfo(id)
+ local height=leg>=6 and w.backLevel or w.level
+ if leg==1 or leg==8 then return C.xyz(p.x,height,p.z)
+ elseif leg==2 or leg==7 then return C.xyz(p.x+w.dx,height,p.z)
+ elseif leg==3 or leg==6 then return C.xyz(p.x+w.dx,height,p.z+w.dz)
  elseif leg==9 then return p end
  error("Invalid convoy leg")
 end
--- Short spread/assembly flights share the normal cruise plane only when
--- their full X-then-Z corridors (including a GPS probe margin) are disjoint.
-local function corridors(a)
- local x1,z1,x2,z2=a.from.x,a.from.z,a.target.x,a.target.z
- return {{math.min(x1,x2)-1,math.max(x1,x2)+1,z1-1,z1+1},{x2-1,x2+1,math.min(z1,z2)-1,math.max(z1,z2)+1}}
-end
-local function overlaps(a,b)
- for _,x in ipairs(corridors(a))do for _,y in ipairs(corridors(b))do
-  if x[1]<=y[2]and y[1]<=x[2]and x[3]<=y[4]and y[3]<=x[4]then return true end
- end end;return false
-end
+-- Spread/assembly flights reserve their three-dimensional swept routes.
 local function spreadPending()return S.wave and next(S.wave.spread or {})~=nil end
 -- Keep the original persisted single lease as the first reservation, so an
 -- update on a paused host does not revoke a worker already in the air.
@@ -776,6 +790,7 @@ local function anyAir()return S.flight~=nil or next(S.airFlights or {})~=nil end
 local function airBoxes(f)
  local a,b=f.from,f.target;if not a or not b then return nil end
  if f.waiting then return {{a.x,a.x,a.y,a.y,a.z,a.z}}end
+ local cruise=f.level or cruise
  return {
   {a.x,a.x,math.min(a.y,cruise),math.max(a.y,cruise),a.z,a.z},
   {math.min(a.x,b.x)-1,math.max(a.x,b.x)+1,cruise,cruise,a.z-1,a.z+1},
@@ -807,7 +822,7 @@ local function ownsStrip(j,p)
 end
 local function allocate(id,m)
  if not S.active or not tasks or S.drain then return nil end
- if m.capLoad~=1 or m.capRejoin~=1 or next(S.skipItems or {})and m.capSkip~=1 then return nil end
+ if m.capLoad~=1 or m.capRejoin~=1 or m.capTier~=1 or next(S.skipItems or {})and m.capSkip~=1 then return nil end
  assert(not S.place.repair or m.capRepair==1,"Update worker for repair mode")
  assert(P.version~="USB2"or m.capPlan==2,"Update worker for extended block plan")
  advanceWindow();if S.finished or not S.active then return nil end
@@ -832,7 +847,7 @@ local function allocate(id,m)
  if S.wave then
   local p=S.parks[id];local t=groupTarget(id,3);local b,e=task.points[1],task.points[#task.points]
   -- Include the extra park/staging legs and both complete convoy translations.
-  budget=budget+2*(cruise-p.y)+2*(math.abs(S.wave.dx)+math.abs(S.wave.dz))+math.abs(t.x-b.x)+math.abs(t.z-b.z)+math.abs(t.x-e.x)+math.abs(t.z-e.z)+80
+  budget=budget+2*((S.wave.outLevels and S.wave.outLevels[id]or S.wave.level)-cruise)+2*((S.wave.backLevels and S.wave.backLevels[id]or S.wave.level)-cruise)+2*(cruise-p.y)+2*(math.abs(S.wave.dx)+math.abs(S.wave.dz))+math.abs(t.x-b.x)+math.abs(t.z-b.z)+math.abs(t.x-e.x)+math.abs(t.z-e.z)+80
  end
  if m.capRecall==1 then
   local p=S.parks[id];local far=0
@@ -848,10 +863,10 @@ local function allocate(id,m)
  j.slots,j.amounts=filteredManifest(j);j.skipVersion=S.skipVersion or 0
  S.jobs[id]=j;S.leases[d]=id;if S.reports[id]then S.reports[id].cursor=0 end;save();return j
 end
-local function jobReply(j)
+local function jobReply(id,j)
  local task=tasks[j.task]
  local palette={};for k in pairs(task.need)do palette[k]=P.palette[k]end
- return {status="JOB",task=task.id,points=task.points,palette=palette,slots=j.slots,amounts=j.amounts,dock=j.dock,dockPos=S.docks[j.dock].pos,park=nil,cruise=cruise,depotCruise=j.depotCruise,budget=j.budget,phase=j.phase,repair=S.place.repair or false,group=j.group and {dx=S.wave.dx,dz=S.wave.dz,level=S.wave.level}or nil}
+ return {status="JOB",task=task.id,points=task.points,palette=palette,slots=j.slots,amounts=j.amounts,dock=j.dock,dockPos=S.docks[j.dock].pos,park=nil,cruise=cruise,depotCruise=j.depotCruise,budget=j.budget,phase=j.phase,repair=S.place.repair or false,group=j.group and groupInfo(id)or nil}
 end
 local function allowedFlight(id,j,p)
  if not p or not C.integer(p.x)or not C.integer(p.y)or not C.integer(p.z)then return false end
@@ -918,7 +933,7 @@ local function handle(id,m)
  if id==S.remoteID and (m.kind=="remote_view"or m.kind=="remote_cmd")then remoteRequest(id,m);return end
  if not worker(id)then return end
  seen[id]=os.clock()
- if m.pos then S.reports[id]={pos=m.pos,status=m.status or m.kind,fuel=m.fuel,cursor=m.cursor,capRepair=m.capRepair,capPlan=m.capPlan,capDepot=m.capDepot,capRecall=m.capRecall,capRedirect=m.capRedirect,capVoid=m.capVoid,capGroup=m.capGroup,capNav=m.capNav,capSkip=m.capSkip,capLoad=m.capLoad,capRejoin=m.capRejoin}end
+ if m.pos then S.reports[id]={pos=m.pos,status=m.status or m.kind,fuel=m.fuel,cursor=m.cursor,capRepair=m.capRepair,capPlan=m.capPlan,capDepot=m.capDepot,capRecall=m.capRecall,capRedirect=m.capRedirect,capVoid=m.capVoid,capGroup=m.capGroup,capNav=m.capNav,capSkip=m.capSkip,capLoad=m.capLoad,capRejoin=m.capRejoin,capTier=m.capTier}end
  if m.kind=="register"then
   assert(not S.jobs[id],"Worker has saved active job; preserve its state")
   if S.autoPark and not S.ready[id] and not S.active and not C.eq(m.pos,S.parks[id])then
@@ -937,7 +952,7 @@ local function handle(id,m)
   print("Worker "..id.." update: "..tostring(m.status));reply(id,m,{status="OK"});return
  end
  if m.kind=="poll"then
-  if rolloutFiles and C.eq(m.pos,S.parks[id])and (not j and not m.task or j and j.recalled and m.task==j.task and m.capNav==1)and (m.capDepot~=1 or m.capRecall~=1 or m.capRedirect~=1 or(S.voidChest and m.capVoid~=1)or(S.groupMode and m.capGroup~=1)or m.capNav~=1 or m.capLoad~=1 or m.capRejoin~=1 or(next(S.skipItems or {})and m.capSkip~=1))then
+  if rolloutFiles and C.eq(m.pos,S.parks[id])and (not j and not m.task or j and j.recalled and m.task==j.task and m.capNav==1)and (m.capDepot~=1 or m.capRecall~=1 or m.capRedirect~=1 or(S.voidChest and m.capVoid~=1)or(S.groupMode and m.capGroup~=1)or m.capNav~=1 or m.capLoad~=1 or m.capRejoin~=1 or m.capTier~=1 or(next(S.skipItems or {})and m.capSkip~=1))then
    if not rolloutRetry[id]or os.clock()>=rolloutRetry[id]then
     rolloutRetry[id]=os.clock()+10
     reply(id,m,{status="UPDATE",workerHash=rolloutFiles.workerHash,commonHash=rolloutFiles.commonHash})
@@ -946,22 +961,22 @@ local function handle(id,m)
   end
   if rolloutFiles then
    local all=true
-   for _,wid in ipairs(S.ids)do local r=S.reports[wid];if not seen[wid]or os.clock()-seen[wid]>15 or not r or r.capDepot~=1 or r.capRecall~=1 or r.capRedirect~=1 or(S.voidChest and r.capVoid~=1)or(S.groupMode and r.capGroup~=1)or r.capNav~=1 or r.capLoad~=1 or r.capRejoin~=1 or(next(S.skipItems or {})and r.capSkip~=1)then all=false;break end end
+   for _,wid in ipairs(S.ids)do local r=S.reports[wid];if not seen[wid]or os.clock()-seen[wid]>15 or not r or r.capDepot~=1 or r.capRecall~=1 or r.capRedirect~=1 or(S.voidChest and r.capVoid~=1)or(S.groupMode and r.capGroup~=1)or r.capNav~=1 or r.capLoad~=1 or r.capRejoin~=1 or r.capTier~=1 or(next(S.skipItems or {})and r.capSkip~=1)then all=false;break end end
    if all then S.rollout=false;rolloutFiles=nil;save();print("All workers updated")end
   end
   if not S.active then reply(id,m,{status="PAUSE"});return end
   if j then
    if m.task and m.task~=j.task then reply(id,m,{status="ERROR",detail="Task mismatch"});return end
-   if not m.task then reply(id,m,jobReply(j))
+   if not m.task then reply(id,m,jobReply(id,j))
     elseif j.regroup then
-     local g=j.group and S.wave and {dx=S.wave.dx,dz=S.wave.dz,level=S.wave.level}or nil
+     local g=j.group and S.wave and groupInfo(id)or nil
      reply(id,m,{status="GO",regroup={task=j.task,mode=j.regroup,cursor=j.resumeCursor,group=g}})
     else reply(id,m,{status="GO"})end
   elseif m.task then
    if S.lastDone and S.lastDone[id]==m.task then reply(id,m,{status="FINISHED"})else reply(id,m,{status="ERROR",detail="No matching host task"})end
   else
    assert(C.eq(m.pos,S.parks[id]),"Not at assigned park")
-   local v=allocate(id,m);reply(id,m,v and jobReply(v)or{status="WAIT"})
+   local v=allocate(id,m);reply(id,m,v and jobReply(id,v)or{status="WAIT"})
   end
   return
  end
@@ -985,7 +1000,7 @@ local function handle(id,m)
  elseif m.kind=="group_probe_done"then
   assert(j.group and S.wave,"Not a group worker")
   if S.wave.probe==id then
-   assert(m.pos and m.pos.y==S.wave.level,"Group probe must return to convoy altitude")
+   assert(m.pos and m.pos.y==groupTarget(id,m.leg or (S.wave.stage>=7 and 7 or 2)).y,"Group probe must return to convoy altitude")
    S.wave.probe=nil;S.wave.probePending=nil;S.wave.holds=nil;save()
   elseif S.wave.probePending==id and not S.wave.probe then S.wave.probePending=nil;S.wave.holds=nil;save()end
   reply(id,m,{status="OK"});return
@@ -1164,7 +1179,7 @@ local function handle(id,m)
    local f=w.spread[id]
    if f then
     assert(f.nonce==m.nonce and C.eq(f.target,m.target),"Interrupted group approach differs")
-    reply(id,m,{status="OK"});return
+    reply(id,m,{status="OK",flightLevel=f.level or cruise});return
    end
    -- DEPOT does not authorize another approach. Existing short routes finish
    -- without placing anything; recalls then get an exclusive normal lane.
@@ -1176,12 +1191,28 @@ local function handle(id,m)
    local inbound=w.stage==6 and j.phase=="BUILD"and m.cursor==#tasks[j.task].points and originOK and C.eq(m.target,groupTarget(id,6))
    assert(outbound or inbound,"Not at reserved approach origin")
    if anyAir()or w.probe or next(S.depotFlights or {})then reply(id,m,{status="WAIT",detail="Waiting for clear group approach"});return end
-   local candidate={id=id,nonce=m.nonce,from=m.pos,target=m.target}
-   for _,other in pairs(w.spread)do
-    if overlaps(candidate,other)then reply(id,m,{status="WAIT",detail="Nearby group flight corridor"});return end
+   local function clear(candidate)
+    for _,other in pairs(w.spread)do if airOverlap(candidate,other)then return false end end
+    for _,probe in pairs(S.localProbes or {})do if probeAirConflict(probe,candidate)then return false end end
+    -- A stationary convoy member can share X/Z with another tier. Check
+    -- actual swept cells (not probe margins) against its occupied block.
+    local a,b,h=candidate.from,candidate.target,candidate.level
+    for other in pairs(w.members)do if other~=id and not w.spread[other]then
+     local r=S.reports[other];local p=r and r.pos
+     if p then
+      local function between(v,x,y)return v>=math.min(x,y)and v<=math.max(x,y)end
+      if p.x==a.x and p.z==a.z and between(p.y,a.y,h)
+       or p.y==h and p.z==a.z and between(p.x,a.x,b.x)
+       or p.y==h and p.x==b.x and between(p.z,a.z,b.z)
+       or p.x==b.x and p.z==b.z and between(p.y,h,b.y)then return false end
+     end
+    end end
+    return true
    end
-   for _,probe in pairs(S.localProbes or {})do if probeAirConflict(probe,candidate)then reply(id,m,{status="WAIT",detail="Nearby GPS calibration"});return end end
-   w.spread[id]=candidate;save();reply(id,m,{status="OK"});return
+   local candidate={id=id,nonce=m.nonce,from=m.pos,target=m.target,level=outbound and m.pos.y or m.target.y}
+   if not w.outLevels or m.capTier~=1 or not clear(candidate)then candidate.level=cruise end
+   if not clear(candidate)then reply(id,m,{status="WAIT",detail="Nearby group flight corridor"});return end
+   w.spread[id]=candidate;save();reply(id,m,{status="OK",flightLevel=candidate.level});return
   end
   assert(allowedFlight(id,j,m.target),"Destination not in assigned task/dock/park")
   if spreadPending()then reply(id,m,{status="WAIT",detail="Clearing short group approach routes"});return end
@@ -1289,7 +1320,7 @@ local function start()
   if not S.ready[id]or not seen[id]or os.clock()-seen[id]>15 then local reason="Wait for worker "..id;print(reason);return false,reason end
   local r=S.reports[id]or {}
   if (S.place.repair and r.capRepair~=1)or(P.version=="USB2"and r.capPlan~=2)then local reason="Update worker "..id.." before starting";print(reason);return false,reason end
-  if r.capLoad~=1 or r.capRejoin~=1 then local reason="Update worker "..id.." for group resume before START";print(reason);return false,reason end
+  if r.capLoad~=1 or r.capRejoin~=1 or r.capTier~=1 then local reason="Update worker "..id.." for group resume before START";print(reason);return false,reason end
  end
  if S.groupMode and not next(S.jobs)and cruise>=255 then local reason="Group mode requires cruise below Y255";print(reason);return false,reason end
  local ok,reason=regroupParked();if not ok then print(reason);return false,reason end

@@ -5,7 +5,11 @@ local function previous(name)
  local b=f:read("*a");f:close();return b
 end
 local oldW,oldC=previous("usb_worker.lua"),previous("usb_common.lua")
-local newW,newC=read("usb_worker.lua"),read("usb_common.lua")
+local function release(name)
+ local f=io.open("../USB-Regroup/"..name,"rb")or assert(io.popen("git show 9c3d4ed3f4e51516f91f305eff5b76d4bb60a76b:"..name,"r"))
+ local b=f:read("*a");f:close();return b
+end
+local newW,newC=release("usb_worker.lua"),release("usb_common.lua")
 local files={["usb_worker.lua"]=oldW,["usb_common.lua"]=oldC,["startup.lua"]="startup",["usb_startup.lua"]="startup",["usb_worker_state.a"]="state a",["usb_worker_state.b"]="state b"}
 local state={phase="BUILD",park={x=10,y=20,z=30},job={task=8},cursor=17}
 local pos={x=10,y=20,z=30};local bad=false;local cargo=0

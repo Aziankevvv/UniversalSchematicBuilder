@@ -20,7 +20,7 @@ local expected,placed,transfers,crashed,hostRestart= {},0,0,false,false
 local localMoves=0
 local large=true
 local count=tonumber(arg and arg[1])or 8
-local dockCount=math.min(16,math.max(2,count/4))
+local dockCount=math.min(16,math.max(2,math.floor(count/4)))
 local injectRecall=arg and (arg[2]=="recall"or arg[2]=="recallspread"or arg[2]=="recallrise"or arg[2]=="recallbuild"or arg[2]=="recallload")
 local recallMode=arg and arg[2]
 local planBytes=read("examples/Crystal-Pavilion.usb")
@@ -191,7 +191,25 @@ for tick=1,40000 do
  if w then local n=0;for _ in pairs(w.spread or {})do n=n+1 end;maxSpread=math.max(maxSpread,n)end
  if w and w.stage~=lastStage then
   print("stage",w.stage,"tick",tick);lastStage=w.stage;stageSeen[w.stage]=true
-  if w.stage==1 then for id in pairs(w.members)do assert(w.loaded[id],"Member not loaded")end end
+  if w.stage==1 then
+   assert(w.outLevels and w.backLevels,"Tiered convoy missing")
+   for id in pairs(w.members)do
+    assert(w.loaded[id],"Member not loaded")
+    assert(w.outLevels[id]>=w.level and w.outLevels[id]<=255)
+    local axis=w.dx~=0 and "x"or"z";local sign=(axis=="x"and w.dx or w.dz)<0 and -1 or 1
+    for other in pairs(w.members)do
+     local diff=(parks[id][axis]-parks[other][axis])*sign
+     if diff==0 then assert(w.outLevels[id]==w.outLevels[other],"Same row split")
+     elseif diff>0 then assert(w.outLevels[id]<w.outLevels[other],"Leading row not lower")end
+    end
+   end
+  end
+  if w.stage==2 then for id in pairs(w.members)do
+   assert(turtles[id].p.y==w.outLevels[id],"Worker did not rise to assigned tier")
+  end end
+  if w.stage==7 then for id in pairs(w.members)do
+   assert(turtles[id].p.y==w.backLevels[id],"Worker did not gather at return tier")
+  end end
   if w.stage==6 then assert(placed==P.total,"Returned before all tasks placed")end
  end
  if recallSent and not recallResumed and not host.state().active and not host.state().drain then

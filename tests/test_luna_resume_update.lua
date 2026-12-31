@@ -7,7 +7,11 @@ else
  local git=assert(io.popen("git show 118426755817378487fb5163f0b37c9c786905a3:usb_host.lua","r"));old=git:read("*a");git:close()
 end
 assert(#old==78967,"Provide the previous host release as the first test argument")
-local new=read("usb_host.lua")
+local function release(name)
+ local f=io.open("../USB-Regroup/"..name,"rb")or assert(io.popen("git show 9c3d4ed3f4e51516f91f305eff5b76d4bb60a76b:"..name,"r"))
+ local b=f:read("*a");f:close();return b
+end
+local new=release("usb_host.lua")
 local files={["usb_host.lua"]=old,["usb_common.lua"]="present",["usb_host_state.a"]="state a",["usb_host_state.b"]="state b",["usb_project_TEST.usb"]="project"}
 local E=setmetatable({},{__index=_G});E._G=E;local active=true
 E.fs={exists=function(n)return files[n]~=nil end,isDir=function()return false end,getSize=function(n)return #files[n]end,getFreeSpace=function()return 100000 end,

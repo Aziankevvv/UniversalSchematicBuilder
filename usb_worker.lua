@@ -33,7 +33,7 @@ end
 
 local function rpc(kind,extra,host)
  req=req+1;local token=tostring(my)..":"..tostring(os.epoch and os.epoch("utc")or os.clock())..":"..req
- local m={kind=kind,req=token,pos=P,capRepair=1,capPlan=2,capDepot=1,capRecall=1,capRedirect=1,capVoid=1,capGroup=1,capNav=1,capSkip=1,capRoute=1,capLoad=1,capRejoin=1,status=S and S.status or "SETUP",task=S and S.job and S.job.task,fuel=turtle.getFuelLevel(),limit=turtle.getFuelLimit(),cursor=S and S.cursor or 0}
+ local m={kind=kind,req=token,pos=P,capRepair=1,capPlan=2,capDepot=1,capRecall=1,capRedirect=1,capVoid=1,capGroup=1,capNav=1,capSkip=1,capRoute=1,capLoad=1,capRejoin=1,capTier=1,status=S and S.status or "SETUP",task=S and S.job and S.job.task,fuel=turtle.getFuelLevel(),limit=turtle.getFuelLimit(),cursor=S and S.cursor or 0}
  for k,v in pairs(extra or {})do m[k]=v end
  rednet.send(host or S.host,m,C.proto)
  local untilAt=os.clock()+4
@@ -90,7 +90,7 @@ local function divertFlight()
  end
  if S.travel.route=="depot"or(S.travel.route=="spread"and not navRedirectSupported)or S.travel.redirect or S.travel.arrived then return end
  if S.phase~="TO_DOCK"and S.phase~="FIRST"and S.phase~="BUILD"and S.phase~="RETURN_DOCK"and S.phase~="GATHER_BACK"then return end
- S.recalled={resume=S.phase=="GATHER_BACK"and"RETURN_REQUEST"or S.phase};S.phase="RECALL";S.travel.route=nil;S.travel.redirect=true;S.travel.target=S.park;save()
+ S.recalled={resume=S.phase=="GATHER_BACK"and"RETURN_REQUEST"or S.phase};S.phase="RECALL";S.travel.route=nil;S.travel.level=nil;S.travel.redirect=true;S.travel.target=S.park;save()
  error("USB_RECALL_DIVERT",0)
 end
 local function waitRpc(k,extra)
@@ -186,9 +186,18 @@ local function travel(target,depotLevel,spread)
  if C.eq(P,target)and S.travel.arrived then waitRpc("flight_done",{nonce=nonce,route=S.travel.route});S.travel=nil;save();return end
  local r=waitRpc(S.travel.redirect and "flight_redirect"or"flight",{nonce=nonce,target=target,route=S.travel.route})
  if r.status=="RECALL"and S.travel.route=="spread"then S.travel.route=nil;save();divertFlight();error("Unacknowledged group recall")end
+ if S.travel.route=="spread"and r.flightLevel then
+  assert(C.integer(r.flightLevel)and r.flightLevel>=S.job.cruise and r.flightLevel<=255,"Invalid group approach altitude")
+  assert(not S.travel.level or S.travel.level==r.flightLevel,"Group approach altitude changed")
+  S.travel.level=r.flightLevel;save()
+ end
  set((S.travel.redirect and"DEPOT RECALL to "or S.travel.route=="depot"and"DEPOT FLIGHT to "or S.travel.route=="spread"and"GROUP APPROACH to "or"FLYING to ")..C.pos(target))
  undoProbe();gpscheck()
- vertical(S.travel.level or S.job.cruise);if not heading then calibrate()end;horiz(target.x,target.z);vertical(target.y)
+ if S.travel.route=="spread"and P.x==target.x and P.z==target.z then
+  vertical(target.y)
+ else
+  vertical(S.travel.level or S.job.cruise);if not heading then calibrate()end;horiz(target.x,target.z);vertical(target.y)
+ end
  gpscheck();assert(C.eq(P,target),"Flight GPS mismatch");S.travel.arrived=true;save()
  waitRpc("flight_done",{nonce=nonce,route=S.travel.route});S.travel=nil;save()
 end
@@ -610,11 +619,26 @@ local function recallStep()
 end
 local function groupTarget(leg)
  local p=S.park;local g=assert(S.job.group)
- if leg==1 or leg==8 then return C.xyz(p.x,g.level,p.z)
- elseif leg==2 or leg==7 then return C.xyz(p.x+g.dx,g.level,p.z)
- elseif leg==3 or leg==6 then return C.xyz(p.x+g.dx,g.level,p.z+g.dz)
+ local height=leg>=6 and (g.backLevel or g.level)or g.level
+ if leg==1 or leg==8 then return C.xyz(p.x,height,p.z)
+ elseif leg==2 or leg==7 then return C.xyz(p.x+g.dx,height,p.z)
+ elseif leg==3 or leg==6 then return C.xyz(p.x+g.dx,height,p.z+g.dz)
  elseif leg==9 then return p end
  error("Invalid convoy leg")
+end
+-- Face the first flight leg while still at the park/return assembly point.
+-- Turning never needs an empty neighboring block. A rebooted worker with an
+-- unknown heading still uses the coordinated GPS recovery above the build.
+local function faceDeparture(back)
+ if not heading then return end
+ local g=assert(S.job.group)
+ if back then
+  if g.dz~=0 then face(g.dz>0 and 1 or 3)
+  elseif g.dx~=0 then face(g.dx>0 and 4 or 2)end
+ else
+  if g.dx~=0 then face(g.dx>0 and 2 or 4)
+  elseif g.dz~=0 then face(g.dz>0 and 3 or 1)end
+ end
 end
 local function groupAbort(resume)
  if recallRequested then
@@ -630,7 +654,7 @@ local function groupHeading(leg)
  if not S.groupProbe then
   waitRpc("group_probe",{leg=leg})
   if groupCancelled or recallRequested then
-   waitRpc("group_probe_done");return false
+   waitRpc("group_probe_done",{leg=leg});return false
   end
   S.groupProbe={leg=leg,x=P.x,z=P.z};save()
  end
@@ -638,10 +662,14 @@ local function groupHeading(leg)
  if not probe.done then
   undoProbe();gpscheck()
   assert(P.x==probe.x and P.z==probe.z,"Convoy GPS probe position changed")
-  vertical(S.job.cruise);calibrate();vertical(S.job.group.level);gpscheck()
+  if S.job.group.tiered then
+   -- All peers are held; never descend through another row to calibrate.
+   assert(P.y==groupTarget(leg).y,"Tier probe altitude changed");calibrate()
+  else vertical(S.job.cruise);calibrate();vertical(groupTarget(leg).y)end
+  gpscheck()
   probe.done=true;save()
  end
- waitRpc("group_probe_done");S.groupProbe=nil;save()
+ waitRpc("group_probe_done",{leg=leg});S.groupProbe=nil;save()
  return not recallRequested and not groupCancelled
 end
 local function convoy(first,last,resume)
@@ -711,7 +739,7 @@ local function runJob()
   -- Loaded members free the physical loading chest before waiting for
   -- the rest of the cohort, so 16 chests may supply a 64-worker wave.
   travel(S.park,j.depotCruise);gpscheck()
-  waitRpc("group_assembled");S.phase="GROUP_LAUNCH";save()
+  faceDeparture(false);waitRpc("group_assembled");S.phase="GROUP_LAUNCH";save()
  end
  if S.phase=="GROUP_LAUNCH"then
   if groupAbort("FIRST")then return end
@@ -768,7 +796,7 @@ local function runJob()
  end
  if S.phase=="GATHER_BACK"then
   if not S.travel and groupAbort("RETURN_REQUEST")then return end
-  escapeStrip();travel(groupTarget(6),nil,true);gpscheck();set("ASSEMBLING RETURN GROUP");waitRpc("group_back_ready")
+  escapeStrip();travel(groupTarget(6),nil,true);gpscheck();faceDeparture(true);set("ASSEMBLING RETURN GROUP");waitRpc("group_back_ready")
   if groupAbort("RETURN_REQUEST")then return end
   S.phase="CONVOY_BACK";save()
  end

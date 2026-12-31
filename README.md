@@ -133,7 +133,7 @@ usb_host group on
 usb_host rollout on
 usb_host run
 ```
-Existing unfinished jobs resume with their original routes and checkpoints. New waves reserve up to one task per worker, with disjoint build strips inside one 5×5 chunk region. Loaded workers vacate their docks and wait at their own parks, so every loading dock can serve several workers. When all members are loaded they rise together, translate along X and Z as a convoy, and safely separate at the destination before building. All members finish their assigned work before reassembling for the group return. Short approach/separation routes proceed in parallel whenever their complete reserved corridors do not overlap. No unassigned or empty workers fly. Group travel needs one block of clearance above the normal cruise plane. During a reboot, the convoy holds only for the required GPS heading recovery; checkpoints preserve its exact current leg. DEPOT cancels the current wave and recalls unfinished jobs safely; after resuming those jobs, the next wave uses group mode again. Disable using `usb_host group off` once the current wave is complete.
+Existing unfinished jobs resume with their original routes and checkpoints. New waves reserve up to one task per worker, with disjoint build strips inside one 5×5 chunk region. Loaded workers vacate their docks and wait at their own parks, so every loading dock can serve several workers. When all members are loaded they face the departure direction at their own parks and rise together in staggered rows. The leading row flies at the base convoy height, every following row one block higher. The return formation ranks rows in the return direction. Rows travel together along X and Z and safely separate at the destination before building. All members finish their assigned work before reassembling for the group return. Short approach/separation routes use each row's own altitude when clear, reserving their complete 3D paths; conflicting routes fall back to the shared lower cruise plane. No unassigned or empty workers fly. Group travel needs one block of clearance above the normal cruise plane; when the available world height cannot hold all staggered rows, it uses the original flat formation. During a reboot, the convoy holds only for the required GPS heading recovery; checkpoints preserve its exact current leg. DEPOT cancels the current wave and recalls unfinished jobs safely; after resuming those jobs, the next wave uses group mode again. Disable using `usb_host group off` once the current wave is complete.
 
 ### Optional: discard verified surplus returns
 
@@ -411,3 +411,15 @@ With all workers parked, exit the host dashboard, install `usb_pickup_update.lua
 ### Resuming a recalled convoy
 
 After DEPOT, wait for every worker to reach its assigned park. START re-forms the group from saved unfinished tasks and adds idle workers with non-overlapping work in the same 5x5 region. Loaded workers retain their cargo and resume at the next uncompleted block; completed workers return cargo locally without flying back to the build.
+
+### Staggered convoy update
+
+For an existing installation, use DEPOT, wait for all workers to park, then press Q on the host. Run:
+
+```text
+wget run https://raw.githubusercontent.com/Aziankevvv/UniversalSchematicBuilder/main/usb_tier_update.lua
+usb_host rollout on
+usb_host run
+```
+
+Wait for all workers to update before START. Existing jobs, cargo and completed blocks are preserved. No new parking positions or chest configuration are required.
